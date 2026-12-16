@@ -1,0 +1,34 @@
+# Parchment MVP plan
+
+## Stack
+
+- **Tauri 2** shell with a **Rust** backend: native window, filesystem access, app config, dialogs.
+- **Web frontend, no Node build step**: plain HTML/CSS/JS in `ui/` with vendored libraries in `ui/vendor/`.
+  - Editor: CodeMirror 5 (GFM mode, list continuation, search). Single-file UMD, no bundler needed.
+  - Preview: markdown-it (+ task lists), highlight.js, KaTeX (inline `$..$`, block `$$..$$`), Mermaid (` ```mermaid ` fences), DOMPurify sanitizing.
+- Why not pure-Rust GUI (egui/iced/Slint): no mature Mermaid/KaTeX renderer in Rust; a webview gives correct, well-tested rendering for free.
+- Why no npm/Vite: keeps the build to `cargo run`; vendored assets are embedded into the binary by Tauri.
+
+## Layout
+
+`[file tree] | [editor] | [preview]` with draggable splitters. Each panel toggles from the toolbar
+(and `Ctrl+1/2/3`); the toggle for the last visible panel is disabled so at least one always stays.
+
+## Backend commands (Rust, `src-tauri/src/main.rs`)
+
+- Projects: `open_project(path)`, `create_project(parent, name)`, `recent_projects()`, `forget_project(path)`; recent list persisted as JSON in the app config dir.
+- Tree: `list_tree(root)` → nested dirs/files (hidden dirs, `node_modules`, `target` skipped; markdown files highlighted).
+- Files: `read_file`, `write_file`, `create_file`, `create_dir`, `rename_path`, `delete_path` (to OS trash).
+- Every path is validated to stay inside the open project root.
+
+## MVP scope
+
+1. Open folder / create project folder, recent projects, reopen last project on start.
+2. File tree with create file/folder, rename, delete (context menu), open on click.
+3. Editor with dirty indicator, `Ctrl+S` save, autosave on switch, word count.
+4. Live preview (debounced) with tables, code highlight, task lists, math, Mermaid; scroll sync editor → preview.
+5. Light/dark theme toggle; panel visibility + sizes persisted in localStorage.
+
+## Later
+
+Export to HTML/PDF, file watcher for external changes, tabs, outline panel, PlantUML (needs server or Java), image paste.

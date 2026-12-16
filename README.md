@@ -1,0 +1,64 @@
+# Parchment
+
+A clean desktop markdown editor in the spirit of MarkText: a project file tree, a source editor and a
+live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend, system webview).
+
+## Features
+
+- **Three panels**: file tree, editor, live preview. Toggle each from the toolbar or with
+  `Ctrl+1` / `Ctrl+2` / `Ctrl+3`; the last visible panel can't be hidden. Drag the dividers to resize
+  (double-click one to reset). Layout, theme and autosave choice are remembered.
+- **Projects**: open any folder as a project (`Ctrl+O`), create a new one (`Ctrl+Shift+N`), switch via the
+  project menu (top left) or the recent list. The last project and file reopen on start.
+- **Files**: create files/folders (`Ctrl+N`, toolbar, or right-click), rename (`F2`), delete (`Del`,
+  moves to the system trash), open by clicking. Hidden files, `node_modules` and `target` are not shown.
+- **Editor**: CodeMirror with GFM highlighting, list continuation, search (`Ctrl+F`), `Ctrl+S` to save,
+  optional autosave; unsaved edits are saved when you switch files or close the window.
+- **Preview**: GitHub-flavoured markdown with tables, task lists (click to toggle in the source),
+  syntax-highlighted code, **Mermaid** diagrams (flowchart, sequence, class, gantt, pie, …),
+  **KaTeX** math (`$inline$`, `$$block$$`, or ```` ```math ```` fences), local images, heading anchors,
+  and links to other `.md` files that open in the editor. External links open in your browser.
+  The preview follows the editor's scroll position.
+- Light and dark themes.
+
+Try it on `examples/showcase/`.
+
+## Running
+
+Requirements: Rust (stable) and the WebKitGTK 4.1 / GTK 3 development packages.
+
+```bash
+# Ubuntu/Debian, with sudo:
+sudo apt install libwebkit2gtk-4.1-dev build-essential
+cargo run                    # from the repo root
+cargo run --release          # optimized
+```
+
+Without sudo, `scripts/fetch-dev-libs.sh` downloads the dev packages into
+`~/.local/share/parchment-sysroot` (no system changes), and `scripts/run.sh` uses it automatically:
+
+```bash
+scripts/fetch-dev-libs.sh    # once
+scripts/run.sh               # or: scripts/run.sh --release
+```
+
+Tests for the filesystem layer: `cargo test`.
+
+Installable bundles (`.deb`, `.AppImage`) need the Tauri CLI: `cargo install tauri-cli --version "^2"`
+then `cargo tauri build`.
+
+## Layout
+
+```
+src-tauri/          Rust backend (Tauri app)
+  src/main.rs       commands exposed to the UI, project state, recent projects
+  src/fsops.rs      file/project operations, confined to the open project folder (+ tests)
+ui/                 frontend, served as-is (no Node/npm build step)
+  app.js            panels, tree, editor, projects, shortcuts
+  render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering
+  vendor/           pinned third-party libraries
+examples/showcase/  sample project
+```
+
+Vendored libraries: CodeMirror 5.65, markdown-it 15, markdown-it-task-lists 2, DOMPurify 3,
+highlight.js 11, KaTeX 0.19, Mermaid 11.17.

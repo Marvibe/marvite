@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Parchment</title>
+  <link rel="stylesheet" href="vendor/codemirror/codemirror.css" />
+  <link rel="stylesheet" href="vendor/codemirror/addon/dialog.css" />
+  <link rel="stylesheet" href="vendor/katex/katex.min.css" />
+  <link rel="stylesheet" href="vendor/hljs/github.min.css" id="hljs-light" />
+  <link rel="stylesheet" href="vendor/hljs/github-dark.min.css" id="hljs-dark" disabled />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header id="toolbar">
+    <div class="toolbar-left">
+      <button class="project-btn" id="project-btn" title="Projects (Ctrl+O)">
+        <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+        <span id="project-name">No project</span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
+      </button>
+    </div>
+    <div class="toolbar-center">
+      <span id="doc-title"></span><span id="dirty-dot" class="hidden" title="Unsaved changes">●</span>
+    </div>
+    <div class="toolbar-right">
+      <div class="seg" role="group" aria-label="Panels">
+        <button class="icon-btn panel-toggle" data-panel="tree" title="Toggle file tree (Ctrl+1)">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <button class="icon-btn panel-toggle" data-panel="editor" title="Toggle editor (Ctrl+2)">
+          <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>
+        </button>
+        <button class="icon-btn panel-toggle" data-panel="preview" title="Toggle preview (Ctrl+3)">
+          <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+      <button class="icon-btn" id="theme-btn" title="Toggle light/dark theme">
+        <svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="workspace">
+    <aside id="panel-tree" class="panel">
+      <div class="panel-header">
+        <span class="panel-title" id="tree-title">Files</span>
+        <div class="panel-actions">
+          <button class="icon-btn sm" id="new-file-btn" title="New file (Ctrl+N)">
+            <svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg>
+          </button>
+          <button class="icon-btn sm" id="new-folder-btn" title="New folder">
+            <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M12 10v6M9 13h6"/></svg>
+          </button>
+          <button class="icon-btn sm" id="refresh-btn" title="Refresh">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
+          </button>
+          <button class="icon-btn sm" id="collapse-btn" title="Collapse all">
+            <svg viewBox="0 0 24 24"><path d="m7 15 5-5 5 5"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="tree" class="tree" tabindex="0"></div>
+    </aside>
+    <div class="splitter" id="split-tree" data-split="tree"></div>
+    <section id="panel-editor" class="panel">
+      <div id="editor-host"></div>
+      <div id="welcome" class="welcome">
+        <div class="welcome-inner">
+          <h1>Parchment</h1>
+          <p class="muted">A quiet place to write markdown.</p>
+          <div class="welcome-actions">
+            <button class="primary" id="welcome-open">Open folder…</button>
+            <button id="welcome-new">New project…</button>
+          </div>
+          <div id="welcome-recent"></div>
+          <p class="muted small" id="welcome-hint"></p>
+        </div>
+      </div>
+    </section>
+    <div class="splitter" id="split-main" data-split="main"></div>
+    <section id="panel-preview" class="panel">
+      <article id="preview" class="markdown-body"></article>
+    </section>
+  </main>
+
+  <footer id="statusbar">
+    <span id="status-path" class="truncate"></span>
+    <span class="spacer"></span>
+    <span id="status-msg"></span>
+    <label class="autosave" title="Save automatically after you stop typing"><input type="checkbox" id="autosave-toggle" /> Autosave</label>
+    <span id="status-pos"></span>
+    <span id="status-words"></span>
+  </footer>
+
+  <div id="menu" class="menu hidden" role="menu"></div>
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <form id="modal" class="modal" autocomplete="off">
+      <h2 id="modal-title"></h2>
+      <p id="modal-text" class="muted"></p>
+      <div id="modal-fields"></div>
+      <div class="modal-buttons">
+        <button type="button" id="modal-cancel">Cancel</button>
+        <button type="submit" class="primary" id="modal-ok">OK</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="vendor/codemirror/codemirror.js"></script>
+  <script src="vendor/codemirror/mode/meta.js"></script>
+  <script src="vendor/codemirror/mode/xml.js"></script>
+  <script src="vendor/codemirror/mode/javascript.js"></script>
+  <script src="vendor/codemirror/mode/css.js"></script>
+  <script src="vendor/codemirror/mode/htmlmixed.js"></script>
+  <script src="vendor/codemirror/mode/clike.js"></script>
+  <script src="vendor/codemirror/mode/python.js"></script>
+  <script src="vendor/codemirror/mode/rust.js"></script>
+  <script src="vendor/codemirror/mode/shell.js"></script>
+  <script src="vendor/codemirror/mode/yaml.js"></script>
+  <script src="vendor/codemirror/mode/markdown.js"></script>
+  <script src="vendor/codemirror/addon/overlay.js"></script>
+  <script src="vendor/codemirror/mode/gfm.js"></script>
+  <script src="vendor/codemirror/addon/continuelist.js"></script>
+  <script src="vendor/codemirror/addon/active-line.js"></script>
+  <script src="vendor/codemirror/addon/dialog.js"></script>
+  <script src="vendor/codemirror/addon/searchcursor.js"></script>
+  <script src="vendor/codemirror/addon/search.js"></script>
+  <script src="vendor/markdown-it.min.js"></script>
+  <script src="vendor/markdown-it-task-lists.min.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script src="vendor/hljs/highlight.min.js"></script>
+  <script src="vendor/katex/katex.min.js"></script>
+  <script src="vendor/mermaid.min.js"></script>
+  <script src="render.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
