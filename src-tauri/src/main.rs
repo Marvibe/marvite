@@ -19,6 +19,8 @@ struct AppState {
     /// Files opened from outside the project (drag & drop, "Open file…").
     external: Mutex<HashSet<PathBuf>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
+    /// Files and folders Parchment was started with, until the UI takes them.
+    launch: Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -255,14 +257,36 @@ fn apply_webkit_workarounds() {
     }
 }
 
+#[tauri::command]
+fn take_launch_paths(state: State<AppState>) -> Vec<String> {
+    std::mem::take(&mut *state.launch.lock().unwrap())
+}
+
 fn main() {
     #[cfg(target_os = "linux")]
     apply_webkit_workarounds();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let state = AppState {
+        launch: Mutex::new(fsops::launch_paths(std::env::args().skip(1), &cwd)),
+        ..Default::default()
+    };
     tauri::Builder::default()
+        // Opening a file while Parchment runs hands it to the running window instead.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let paths = fsops::launch_paths(argv.into_iter().skip(1), Path::new(&cwd));
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if !paths.is_empty() {
+                let _ = app.emit("open-paths", paths);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState::default())
+        .manage(state)
         .invoke_handler(tauri::generate_handler![
+            take_launch_paths,
             open_project,
             init_project,
             close_project,

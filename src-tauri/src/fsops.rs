@@ -329,6 +329,16 @@ pub fn save_recent(file: &Path, recent: &[String]) -> std::io::Result<()> {
     fs::write(file, serde_json::to_string_pretty(recent)?)
 }
 
+/// Existing files and folders among command-line arguments (the launcher's `%F`), resolved
+/// against `cwd`. Options and paths that don't exist are skipped.
+pub fn launch_paths(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<String> {
+    args.into_iter()
+        .filter(|a| !a.is_empty() && !a.starts_with('-'))
+        .filter_map(|a| fs::canonicalize(cwd.join(a)).ok())
+        .map(|p| path_string(&p))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +348,16 @@ mod tests {
         let root = fs::canonicalize(tmp.path()).unwrap().join("proj");
         fs::create_dir(&root).unwrap();
         (tmp, root)
+    }
+
+    #[test]
+    fn launch_paths_resolve_existing_only() {
+        let (_t, root) = setup();
+        fs::write(root.join("a.md"), "").unwrap();
+        let args = ["a.md", "--flag", "missing.md", ".", &path_string(&root.join("a.md"))];
+        let got = launch_paths(args.iter().map(|s| s.to_string()), &root);
+        let file = path_string(&root.join("a.md"));
+        assert_eq!(got, vec![file.clone(), path_string(&root), file]);
     }
 
     #[test]

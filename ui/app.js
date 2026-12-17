@@ -1014,14 +1014,21 @@
     else if (type === 'leave') dropOverlay.classList.add('hidden');
     else if (type === 'drop') {
       dropOverlay.classList.add('hidden');
-      if (!paths || !paths.length) return;
-      const first = paths[0];
-      const kind = await invoke('path_kind', { path: first });
-      if (kind === 'dir') await openProject(first);
-      else if (kind === 'file') await openAnyFile(first);
-      if (paths.length > 1) status(`Opened ${basename(first)}; only one document can be open at a time`);
+      await openPaths(paths);
     }
   });
+
+  // Folders open as projects, files as documents (from drag & drop or the command line).
+  async function openPaths(paths) {
+    if (!paths || !paths.length) return;
+    const first = paths[0];
+    const kind = await invoke('path_kind', { path: first });
+    if (kind === 'dir') await openProject(first);
+    else if (kind === 'file') await openAnyFile(first);
+    if (paths.length > 1) status(`Opened ${basename(first)}; only one document can be open at a time`);
+  }
+
+  TAURI.event.listen('open-paths', (event) => openPaths(event.payload));
 
   async function reloadFromDisk() {
     const path = state.file.path;
@@ -1246,8 +1253,11 @@
   renderTree();
   closeFile();
   (async () => {
+    const launch = await invoke('take_launch_paths').catch(() => []);
+    const launchKind = launch.length ? await invoke('path_kind', { path: launch[0] }) : null;
     const recent = await invoke('recent_projects').catch(() => []);
-    if (recent.length) await openProject(recent[0].path);
+    if (recent.length && launchKind !== 'dir') await openProject(recent[0].path);
+    await openPaths(launch);
   })();
 
   window.Parchment = { state, openProject, openFile, togglePanel, prefs };
