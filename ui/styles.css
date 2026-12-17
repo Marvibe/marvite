@@ -240,7 +240,10 @@ body:not(.preview-only) #panel-preview { background: var(--bg-soft); }
 .markdown-body .math-block { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .markdown-body .mermaid-block { text-align: center; overflow-x: auto; min-height: 24px; }
 .markdown-body .mermaid-block svg { max-width: 100%; height: auto; }
+.markdown-body .mermaid-block:not([data-rendered]) { min-height: 160px; }
 .markdown-body .mermaid-block.pending { opacity: 0.4; }
+.markdown-body .mermaid-block.stale svg { opacity: 0.45; }
+.markdown-body .mermaid-block .render-error { margin-bottom: 8px; text-align: left; }
 .render-error {
   display: block; color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); border-radius: 6px;

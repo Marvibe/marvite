@@ -353,17 +353,89 @@
     autosave();
   });
   cm.on('cursorActivity', updateCursor);
-  cm.on('scroll', () => syncPreview());
-
   // ---------- preview ----------
   const previewEl = $('#preview');
   const previewPane = $('#panel-preview');
   let renderSeq = 0;
   let lineAnchors = [];
+  let lastRenderMs = 0;
+  const debugTimings = localStorage.getItem('parchment.debug') === '1';
 
-  const renderPreviewSoon = debounce(() => renderPreview(), () => (cm.getValue().length > 60000 ? 350 : 120));
+  // Large documents get a longer pause before re-rendering, scaled by how long the last render took.
+  const renderPreviewSoon = debounce(
+    () => renderPreview(),
+    () => Math.min(800, Math.max(cm.getValue().length > 60000 ? 250 : 100, lastRenderMs * 2))
+  );
 
-  async function renderPreview(resetScroll = false) {
+  // Attributes that change when lines shift; blocks are compared without them.
+  const VOLATILE_ATTRS = /\s(?:data-line|data-task-line|data-mermaid)="[^"]*"/g;
+  const VOLATILE_SELECTOR = '[data-line], [data-task-line], [data-mermaid]';
+
+  function blockKey(el, sources) {
+    if (el.classList.contains('mermaid-block')) return 'mermaid\0' + sources[+el.dataset.mermaid];
+    return el.outerHTML.replace(VOLATILE_ATTRS, '');
+  }
+
+  function copyVolatileAttrs(from, to) {
+    const src = [from, ...from.querySelectorAll(VOLATILE_SELECTOR)];
+    const dst = [to, ...to.querySelectorAll(VOLATILE_SELECTOR)];
+    if (src.length !== dst.length) return false;
+    for (let i = 0; i < src.length; i++) {
+      for (const name of ['data-line', 'data-task-line', 'data-mermaid']) {
+        const v = src[i].getAttribute(name);
+        if (v !== null && dst[i].getAttribute(name) !== v) dst[i].setAttribute(name, v);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Replaces only the run of top-level blocks that changed, so rendered diagrams, loaded images
+   * and the layout of untouched blocks survive each keystroke. Returns the inserted nodes.
+   */
+  function patchPreview(html, sources) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    for (const n of Array.from(tpl.content.childNodes)) {
+      if (n.nodeType === Node.TEXT_NODE && n.textContent.trim()) {
+        const span = document.createElement('span');
+        n.replaceWith(span);
+        span.appendChild(n);
+      }
+    }
+    const next = Array.from(tpl.content.children);
+    const prev = Array.from(previewEl.children);
+    if (!prev.length || prev.some((el) => el._key === undefined)) {
+      previewEl.replaceChildren(...next);
+      next.forEach((el) => (el._key = blockKey(el, sources)));
+      return next;
+    }
+    const keys = next.map((el) => blockKey(el, sources));
+    let head = 0;
+    while (head < prev.length && head < next.length && prev[head]._key === keys[head] && copyVolatileAttrs(next[head], prev[head])) head++;
+    let tail = 0;
+    while (
+      tail < prev.length - head &&
+      tail < next.length - head &&
+      prev[prev.length - 1 - tail]._key === keys[next.length - 1 - tail] &&
+      copyVolatileAttrs(next[next.length - 1 - tail], prev[prev.length - 1 - tail])
+    ) {
+      tail++;
+    }
+    const inserted = next.slice(head, next.length - tail);
+    inserted.forEach((el, i) => (el._key = keys[head + i]));
+    const before = prev[prev.length - tail] || null;
+    const removed = prev.slice(head, prev.length - tail);
+    // A diagram being edited keeps showing its last good render until the new source renders.
+    const oldDiagrams = removed.filter((el) => el._svg);
+    const newDiagrams = inserted.filter((el) => el.classList.contains('mermaid-block'));
+    if (oldDiagrams.length === newDiagrams.length) newDiagrams.forEach((el, i) => R.showStaleMermaid(el, oldDiagrams[i]._svg));
+    for (const el of removed) el.remove();
+    for (const el of inserted) previewEl.insertBefore(el, before);
+    return inserted;
+  }
+
+  async function renderPreview(resetScroll = false, full = resetScroll) {
     renderPreviewSoon.cancel();
     updateCounts();
     const seq = ++renderSeq;
@@ -372,21 +444,34 @@
       lineAnchors = [];
       return;
     }
+    const t0 = performance.now();
     const out = R.toHtml(cm.getValue());
-    previewEl.innerHTML = out.html;
-    fixLocalRefs();
+    if (full) previewEl.replaceChildren();
+    const inserted = patchPreview(out.html, out.mermaid);
+    fixLocalRefs(inserted);
     if (resetScroll) previewPane.scrollTop = 0;
     collectAnchors();
-    syncPreview();
-    await R.renderMermaid(previewEl, out.mermaid);
-    if (seq !== renderSeq) return;
-    collectAnchors();
-    syncPreview();
+    syncFrom('editor');
+    lastRenderMs = performance.now() - t0;
+    if (debugTimings) status(`Preview: ${Math.round(lastRenderMs)} ms, ${inserted.length}/${previewEl.children.length} blocks rebuilt`);
+    const t1 = performance.now();
+    await R.renderMermaid(previewEl, out.mermaid, {
+      viewport: previewPane,
+      isStale: () => seq !== renderSeq,
+      onProgress: () => {
+        collectAnchors();
+        syncFrom('editor');
+      },
+    });
+    if (debugTimings && seq === renderSeq && out.mermaid.length) {
+      status(`Preview: ${Math.round(lastRenderMs)} ms, diagrams: ${Math.round(performance.now() - t1)} ms`);
+    }
   }
 
-  function fixLocalRefs() {
+  function fixLocalRefs(nodes) {
     const base = dirname(state.file.path);
-    previewEl.querySelectorAll('img[src]').forEach((img) => {
+    const imgs = nodes.flatMap((n) => (n.matches('img[src]') ? [n] : Array.from(n.querySelectorAll('img[src]'))));
+    imgs.forEach((img) => {
       const src = img.getAttribute('src');
       if (/^(https?:|data:|blob:|asset:)/i.test(src)) return;
       let decoded = src;
@@ -397,35 +482,118 @@
     });
   }
 
+  /**
+   * Collects (source line, preview offset) pairs from every block stamped with a source line,
+   * kept strictly increasing on both axes so they form a piecewise-linear scroll map.
+   */
   function collectAnchors() {
+    lineAnchors = [];
+    if (!state.file) return;
     const top = previewPane.getBoundingClientRect().top - previewPane.scrollTop;
-    lineAnchors = Array.from(previewEl.querySelectorAll('[data-line]'))
-      .map((el) => ({ line: +el.dataset.line, top: el.getBoundingClientRect().top - top }))
-      .sort((a, b) => a.line - b.line || a.top - b.top);
+    const lastLine = cm.lastLine();
+    const raw = Array.from(previewEl.querySelectorAll('[data-line]'))
+      .map((el) => ({ line: +el.dataset.line, p: el.getBoundingClientRect().top - top }))
+      .filter((a) => a.line <= lastLine)
+      .sort((a, b) => a.line - b.line || a.p - b.p);
+    let prev = { line: 0, p: 0 };
+    lineAnchors.push(prev);
+    for (const a of raw) {
+      if (a.line > prev.line && a.p > prev.p) {
+        prev = a;
+        lineAnchors.push(a);
+      }
+    }
+    const end = { line: Infinity, p: previewPane.scrollHeight };
+    if (end.p > prev.p) lineAnchors.push(end);
   }
 
-  function syncPreview() {
-    if (!prefs.panels.editor || !prefs.panels.preview || !state.file || !lineAnchors.length) return;
-    const info = cm.getScrollInfo();
-    if (info.top <= 0) {
-      previewPane.scrollTop = 0;
-      return;
-    }
-    if (info.top + info.clientHeight >= info.height - 2) {
-      previewPane.scrollTop = previewPane.scrollHeight;
-      return;
-    }
-    const topLine = cm.lineAtHeight(info.top, 'local');
-    let i = lineAnchors.length - 1;
-    while (i > 0 && lineAnchors[i].line > topLine) i--;
-    const a = lineAnchors[i];
-    const b = lineAnchors[i + 1];
-    const hA = cm.heightAtLine(a.line, 'local');
-    const hB = b ? cm.heightAtLine(b.line, 'local') : info.height;
-    const pB = b ? b.top : previewPane.scrollHeight;
-    const ratio = hB > hA ? Math.min(1, Math.max(0, (info.top - hA) / (hB - hA))) : 0;
-    previewPane.scrollTop = a.top + ratio * (pB - a.top) - 8;
+  // Editor heights are read live: CodeMirror only estimates wrapped lines it hasn't drawn yet
+  // and corrects them as they scroll into view.
+  function editorHeight(anchor) {
+    return anchor.line === Infinity ? cm.getScrollInfo().height : cm.heightAtLine(anchor.line, 'local');
   }
+
+  function mapAnchors(value, toPreview) {
+    const pts = lineAnchors;
+    const pos = toPreview ? editorHeight : (a) => a.p;
+    let lo = 0;
+    let hi = pts.length - 1;
+    if (value <= pos(pts[lo])) return toPreview ? pts[lo].p : editorHeight(pts[lo]);
+    if (value >= pos(pts[hi])) return toPreview ? pts[hi].p : editorHeight(pts[hi]);
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (pos(pts[mid]) <= value) lo = mid;
+      else hi = mid;
+    }
+    const a = { e: editorHeight(pts[lo]), p: pts[lo].p };
+    const b = { e: editorHeight(pts[hi]), p: pts[hi].p };
+    const [from, to] = toPreview ? ['e', 'p'] : ['p', 'e'];
+    if (b[from] <= a[from]) return a[to];
+    return a[to] + ((value - a[from]) / (b[from] - a[from])) * (b[to] - a[to]);
+  }
+
+  // Scroll positions this code set itself, so the echoing scroll event doesn't sync back.
+  let expectedPreviewTop = -1;
+  let expectedEditorTop = -1;
+  let syncFrame = 0;
+  let syncSource = null;
+  const SYNC_OFFSET = 8;
+
+  function syncFrom(source) {
+    if (!prefs.panels.editor || !prefs.panels.preview || !state.file || lineAnchors.length < 2) return;
+    const info = cm.getScrollInfo();
+    const previewMax = previewPane.scrollHeight - previewPane.clientHeight;
+    if (source === 'editor') {
+      let target;
+      if (info.top <= 0) target = 0;
+      else if (info.top + info.clientHeight >= info.height - 2) target = previewMax;
+      else target = mapAnchors(info.top + SYNC_OFFSET, true) - SYNC_OFFSET;
+      target = Math.round(Math.max(0, Math.min(previewMax, target)));
+      if (Math.abs(previewPane.scrollTop - target) < 1) return;
+      previewPane.scrollTop = target;
+      expectedPreviewTop = previewPane.scrollTop;
+    } else {
+      const editorMax = info.height - info.clientHeight;
+      const pTop = previewPane.scrollTop;
+      let target;
+      if (pTop <= 0) target = 0;
+      else if (pTop >= previewMax - 2) target = editorMax;
+      else target = mapAnchors(pTop + SYNC_OFFSET, false) - SYNC_OFFSET;
+      target = Math.round(Math.max(0, Math.min(editorMax, target)));
+      if (Math.abs(info.top - target) < 1) return;
+      cm.scrollTo(null, target);
+      expectedEditorTop = cm.getScrollInfo().top;
+    }
+  }
+
+  function scheduleSync(source) {
+    syncSource = source;
+    if (syncFrame) return;
+    syncFrame = requestAnimationFrame(() => {
+      syncFrame = 0;
+      syncFrom(syncSource);
+    });
+  }
+
+  cm.on('scroll', () => {
+    const top = cm.getScrollInfo().top;
+    if (expectedEditorTop >= 0 && Math.abs(top - expectedEditorTop) < 2) return;
+    expectedEditorTop = -1;
+    scheduleSync('editor');
+  });
+  previewPane.addEventListener('scroll', () => {
+    if (expectedPreviewTop >= 0 && Math.abs(previewPane.scrollTop - expectedPreviewTop) < 2) return;
+    expectedPreviewTop = -1;
+    scheduleSync('preview');
+  }, { passive: true });
+  // Images change the layout as they load; re-measure once the burst settles.
+  const remeasureSoon = debounce(() => {
+    collectAnchors();
+    syncFrom('editor');
+  }, 100);
+  previewEl.addEventListener('load', (e) => {
+    if (e.target.tagName === 'IMG') remeasureSoon();
+  }, true);
 
   previewEl.addEventListener('click', (e) => {
     const box = e.target.closest('input.task-list-item-checkbox');
@@ -939,7 +1107,7 @@
     cm.refresh();
     if (v.preview) {
       collectAnchors();
-      syncPreview();
+      syncFrom('editor');
     }
   }
 
@@ -1009,7 +1177,7 @@
     prefs.dark = !prefs.dark;
     savePrefs();
     applyTheme();
-    renderPreview();
+    renderPreview(false, true);
   });
 
   // ---------- wiring ----------
@@ -1060,7 +1228,7 @@
   window.addEventListener('focus', refreshTreeSoon);
   window.addEventListener('resize', debounce(() => {
     collectAnchors();
-    syncPreview();
+    syncFrom('editor');
   }, 150));
 
   appWindow.onCloseRequested(async (event) => {

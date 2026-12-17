@@ -88,13 +88,13 @@
       .replace(/[^\p{L}\p{N}\s_-]/gu, '')
       .replace(/\s+/g, '-');
 
-  // Stamp top-level blocks with their source line so the preview can follow the editor,
+  // Stamp blocks (nested ones too, for finer scroll sync) with their source line,
   // list items with theirs so task checkboxes can be toggled, and headings with anchor ids.
   function sourceLinePlugin(md) {
     md.core.ruler.push('source_lines', (state) => {
       const used = new Map();
       state.tokens.forEach((token, i) => {
-        if (token.map && token.level === 0 && token.nesting >= 0 && token.type !== 'math_block') {
+        if (token.map && token.block && token.nesting >= 0 && token.type !== 'math_block') {
           token.attrSet('data-line', String(token.map[0]));
         }
         if (token.type === 'list_item_open' && token.map) {
@@ -111,17 +111,25 @@
     });
   }
 
+  const highlightCache = new Map();
   const md = window.markdownit({
     html: true,
     linkify: true,
     typographer: true,
     highlight(code, lang) {
-      if (lang && hljs.getLanguage(lang)) {
+      if (!lang || !hljs.getLanguage(lang)) return '';
+      const key = lang + '\0' + code;
+      let out = highlightCache.get(key);
+      if (out === undefined) {
         try {
-          return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
-        } catch (_) {}
+          out = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+        } catch (_) {
+          out = '';
+        }
+        highlightCache.set(key, out);
+        if (highlightCache.size > 500) highlightCache.delete(highlightCache.keys().next().value);
       }
-      return '';
+      return out;
     },
   })
     .use(window.markdownitTaskLists, { enabled: true, label: true })
@@ -147,6 +155,7 @@
   let mermaidTheme = null;
   let mermaidSeq = 0;
   const mermaidCache = new Map();
+  let mermaidQueue = Promise.resolve();
 
   function setTheme(dark) {
     const theme = dark ? 'dark' : 'default';
@@ -162,28 +171,76 @@
     });
   }
 
-  async function renderMermaid(container, sources) {
-    const blocks = Array.from(container.querySelectorAll('.mermaid-block'));
+  function setSvg(block, html) {
+    block.innerHTML = html;
+    const el = block.querySelector('svg');
+    const width = el && el.viewBox && el.viewBox.baseVal ? el.viewBox.baseVal.width : 0;
+    // Wide diagrams scroll sideways instead of shrinking until their labels are unreadable.
+    if (width) el.style.minWidth = `${Math.round(width * 0.7)}px`;
+  }
+
+  function showStaleMermaid(block, svg) {
+    block._svg = svg;
+    block.classList.add('stale');
+    setSvg(block, svg);
+  }
+
+  function fillMermaid(block, svg) {
+    block._svg = svg;
+    block.classList.remove('stale');
+    block.dataset.rendered = '1';
+    setSvg(block, svg);
+  }
+
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
+  /**
+   * Fills unrendered `.mermaid-block`s under `container`. Diagrams nearest the viewport go first
+   * and the event loop gets a turn between diagrams so typing and scrolling stay responsive.
+   * `onProgress` runs after each diagram that changed the layout; `isStale` aborts the run.
+   */
+  async function renderMermaid(container, sources, { viewport, onProgress, isStale } = {}) {
+    const blocks = Array.from(container.querySelectorAll('.mermaid-block:not([data-rendered])'));
     const pending = [];
+    let filled = false;
     for (const block of blocks) {
       const src = sources[+block.dataset.mermaid];
       const cached = mermaidCache.get(src);
-      if (cached) block.innerHTML = cached;
-      else if (src !== undefined) pending.push([block, src]);
+      if (cached) {
+        fillMermaid(block, cached);
+        filled = true;
+      } else if (src !== undefined) {
+        pending.push({ block, src });
+      }
     }
-    for (const [block, src] of pending) {
-      if (!block.isConnected) return;
+    if (filled && onProgress) onProgress();
+    if (viewport && pending.length > 1) {
+      const view = viewport.getBoundingClientRect();
+      const mid = view.top + view.height / 2;
+      for (const p of pending) p.dist = Math.abs(p.block.getBoundingClientRect().top - mid);
+      pending.sort((a, b) => a.dist - b.dist);
+    }
+    for (const { block, src } of pending) {
+      await nextFrame();
+      if ((isStale && isStale()) || !block.isConnected || block.dataset.rendered) continue;
       block.classList.add('pending');
+      const id = `mmd-${++mermaidSeq}`;
       try {
-        const { svg } = await mermaid.render(`mmd-${++mermaidSeq}`, src);
+        // mermaid.render shares global state, so overlapping runs must not interleave.
+        const job = mermaidQueue.then(() => mermaid.render(id, src));
+        mermaidQueue = job.catch(() => {});
+        const { svg } = await job;
         mermaidCache.set(src, svg);
         if (mermaidCache.size > 200) mermaidCache.delete(mermaidCache.keys().next().value);
-        block.innerHTML = svg;
+        if (block.isConnected) fillMermaid(block, svg);
       } catch (e) {
-        block.innerHTML = `<pre class="render-error">Mermaid: ${escapeHtml(String(e.message || e))}</pre>`;
-        document.querySelectorAll(`#dmmd-${mermaidSeq}, #mmd-${mermaidSeq}`).forEach((n) => n.remove());
+        const error = `<pre class="render-error">Mermaid: ${escapeHtml(String(e.message || e))}</pre>`;
+        setSvg(block, block._svg ? error + block._svg : error);
+        block.dataset.rendered = '1';
+        document.querySelectorAll(`#d${id}, #${id}`).forEach((n) => n.remove());
       }
       block.classList.remove('pending');
+      if (onProgress && block.isConnected) onProgress();
     }
   }
 
@@ -194,5 +251,5 @@
     return { html, mermaid: env.mermaid };
   }
 
-  window.ParchmentRender = { toHtml, renderMermaid, setTheme, escapeHtml };
+  window.ParchmentRender = { toHtml, renderMermaid, showStaleMermaid, setTheme, escapeHtml };
 })();

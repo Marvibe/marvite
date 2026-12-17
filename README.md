@@ -29,7 +29,9 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
   syntax-highlighted code, **Mermaid** diagrams (flowchart, sequence, class, gantt, pie, …),
   **KaTeX** math (`$inline$`, `$$block$$`, or ```` ```math ```` fences), local images, heading anchors,
   and links to other `.md` files that open in the editor. External links open in your browser.
-  The preview follows the editor's scroll position.
+  Editor and preview scroll together in both directions. Editing re-renders only the blocks that
+  changed, diagrams render nearest-first without blocking input, and wide diagrams scroll sideways
+  instead of shrinking.
 - Light and dark themes.
 
 Try it on `examples/showcase/`.
@@ -67,6 +69,16 @@ local sysroot (as above). It installs `tauri-cli` 2.x with `cargo install` if it
 downloads linuxdeploy into the build folder on the first run (network required). The AppImage bundles
 WebKitGTK and runs on similar or newer distros. Running an AppImage needs FUSE (`libfuse2`), or
 `APPIMAGE_EXTRACT_AND_RUN=1`. Add `--verbose` to see full linuxdeploy output.
+
+### Troubleshooting
+
+- **Freezes or blank preview on NVIDIA**: WebKitGTK's DMA-BUF renderer misbehaves with the proprietary
+  NVIDIA driver, so Parchment sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` when it detects that driver.
+  If the preview still stalls, try `WEBKIT_DISABLE_COMPOSITING_MODE=1 parchment`. Setting
+  `WEBKIT_DISABLE_DMABUF_RENDERER=0` turns the automatic workaround off.
+- **Render timings**: in a debug build (`scripts/run.sh`), right-click → Inspect Element, run
+  `localStorage.setItem('parchment.debug', '1')` in the console and restart to show preview and
+  diagram render times in the status bar.
 
 ## Layout
 

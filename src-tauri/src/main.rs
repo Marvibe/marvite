@@ -244,7 +244,20 @@ fn delete_path(state: State<AppState>, path: String) -> CmdResult<()> {
     trash::delete(&target).map_err(|e| format!("Could not move to trash: {e}"))
 }
 
+/// WebKitGTK's DMA-BUF renderer stalls or hangs on the proprietary NVIDIA driver, typically while
+/// scrolling large SVGs. Must run before WebKit initializes; an explicit setting from the user wins.
+#[cfg(target_os = "linux")]
+fn apply_webkit_workarounds() {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && std::path::Path::new("/proc/driver/nvidia/version").exists()
+    {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    apply_webkit_workarounds();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
