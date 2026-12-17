@@ -30,7 +30,7 @@ command -v cargo >/dev/null || die "cargo not found; install Rust from https://r
 command -v pkg-config >/dev/null || die "pkg-config not found"
 
 SYSROOT="${PARCHMENT_SYSROOT:-$HOME/.local/share/parchment-sysroot}"
-if pkg-config --exists webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0 gtk+-3.0 2>/dev/null; then
+if PKG_CONFIG_PATH= pkg-config --exists webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0 gtk+-3.0 2>/dev/null; then
   log "Using system WebKitGTK development packages"
 else
   if [ ! -d "$SYSROOT" ]; then
