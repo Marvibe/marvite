@@ -84,11 +84,12 @@ if [ "$SMOKE" = 1 ]; then
   log "Smoke test: launching for 8 seconds"
   [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || die "no display available for the smoke test"
   out="$(mktemp)"
-  "$APPIMAGE" >"$out" 2>&1 &
+  # Own process group: with APPIMAGE_EXTRACT_AND_RUN the app runs as a child of the AppImage.
+  setsid "$APPIMAGE" >"$out" 2>&1 &
   pid=$!
   sleep 8
   if kill -0 "$pid" 2>/dev/null; then
-    kill "$pid"
+    kill -- "-$pid" 2>/dev/null || kill "$pid"
     wait "$pid" 2>/dev/null || true
     log "Smoke test passed (app stayed up)"
   else
