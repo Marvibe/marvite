@@ -8,10 +8,21 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
 - **Three panels**: file tree, editor, live preview. Toggle each from the toolbar or with
   `Ctrl+1` / `Ctrl+2` / `Ctrl+3`; the last visible panel can't be hidden. Drag the dividers to resize
   (double-click one to reset). Layout, theme and autosave choice are remembered.
-- **Projects**: open any folder as a project (`Ctrl+O`), create a new one (`Ctrl+Shift+N`), switch via the
-  project menu (top left) or the recent list. The last project and file reopen on start.
+- **Projects**: open any folder as a project (`Ctrl+O`), or turn a folder into one with New project
+  (`Ctrl+Shift+N`): the chosen folder itself becomes the project, is created if missing, and gets a
+  README.md only if you tick the box. Switch via the project menu (top left) or the recent list.
+  The last project reopens on start.
+- **Project settings** (gear in the tree header, or the project menu), saved in
+  `<project>/.parchment/settings.json`: what opens with the project (last edited file, README.md, or
+  nothing), markdown-only tree, and folders to skip (default `node_modules`, `target`, `__pycache__`).
+- **File tree**: scanned in the background when a project opens and kept in sync with the disk, so
+  files created, renamed or deleted elsewhere show up automatically. An open file that changes on disk
+  is reloaded unless it has unsaved edits. Hidden files and folders are not shown.
 - **Files**: create files/folders (`Ctrl+N`, toolbar, or right-click), rename (`F2`), delete (`Del`,
-  moves to the system trash), open by clicking. Hidden files, `node_modules` and `target` are not shown.
+  moves to the system trash), open by clicking.
+- **Drag & drop**: drop a file onto the window to open it (files outside the project open as standalone
+  documents without changing the project), or drop a folder to open it as a project. `Ctrl+Shift+O`
+  opens a file through a dialog.
 - **Editor**: CodeMirror with GFM highlighting, list continuation, search (`Ctrl+F`), `Ctrl+S` to save,
   optional autosave; unsaved edits are saved when you switch files or close the window.
 - **Preview**: GitHub-flavoured markdown with tables, task lists (click to toggle in the source),

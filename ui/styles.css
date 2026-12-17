@@ -288,8 +288,30 @@ body:not(.preview-only) #panel-preview { background: var(--bg-soft); }
   flex: 1; font: inherit; font-size: 14px; color: var(--text); background: var(--bg-soft);
   border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; outline: none; min-width: 0;
 }
+.field select {
+  flex: 1; font: inherit; font-size: 14px; color: var(--text); background: var(--bg-soft);
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; outline: none;
+}
+.field small { display: block; color: var(--text-faint); font-size: 12px; margin-top: 3px; }
+.field.check { display: block; cursor: pointer; font-size: 13px; }
+.field.check input { accent-color: var(--accent); margin: 0 4px 0 0; vertical-align: -2px; }
+.field.check small { margin-left: 21px; }
+.field select:focus,
 .field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .modal-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 300; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 3px dashed var(--accent); border-radius: 10px; margin: 6px;
+}
+.drop-card {
+  display: flex; flex-direction: column; gap: 4px; align-items: center;
+  background: var(--bg); color: var(--text); padding: 18px 26px; border-radius: 10px; box-shadow: var(--shadow);
+}
+.drop-card strong { font-size: 16px; }
+.drop-card span { color: var(--text-soft); }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text-faint) 45%, transparent); border-radius: 10px; border: 2px solid transparent; background-clip: content-box; }

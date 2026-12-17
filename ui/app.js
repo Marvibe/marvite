@@ -8,7 +8,7 @@
   const $ = (sel) => document.querySelector(sel);
 
   const PANELS = ['tree', 'editor', 'preview'];
-  const MD_EXT = /\.(md|markdown|mdown|mkd|txt)$/i;
+  const MD_EXT = /\.(md|markdown|mdown|mkd|mdx)$/i;
   const PREFS_KEY = 'parchment.prefs';
 
   const defaults = {
@@ -135,14 +135,36 @@
     const inputs = {};
     for (const f of fields) {
       const label = document.createElement('label');
+      if (f.type === 'checkbox') {
+        label.className = 'field check';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = !!f.value;
+        label.appendChild(input);
+        label.appendChild(document.createTextNode(' ' + f.label));
+        if (f.help) label.appendChild(Object.assign(document.createElement('small'), { textContent: f.help }));
+        host.appendChild(label);
+        inputs[f.id] = { input, field: f };
+        continue;
+      }
       label.className = 'field';
       label.innerHTML = `<span>${R.escapeHtml(f.label)}</span>`;
       const row = document.createElement('div');
       row.className = 'field-row';
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.value = f.value || '';
-      input.spellcheck = false;
+      let input;
+      if (f.type === 'select') {
+        input = document.createElement('select');
+        for (const [value, text] of f.options) {
+          input.appendChild(Object.assign(document.createElement('option'), { value, textContent: text }));
+        }
+        input.value = f.value;
+      } else {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.value = f.value || '';
+        input.spellcheck = false;
+        if (f.placeholder) input.placeholder = f.placeholder;
+      }
       row.appendChild(input);
       if (f.type === 'folder') {
         const browse = document.createElement('button');
@@ -155,6 +177,7 @@
         row.appendChild(browse);
       }
       label.appendChild(row);
+      if (f.help) label.appendChild(Object.assign(document.createElement('small'), { textContent: f.help }));
       host.appendChild(label);
       inputs[f.id] = { input, field: f };
     }
@@ -164,6 +187,7 @@
       if (first) {
         first.input.focus();
         const sel = first.field.select;
+        if (first.input.type !== 'text') return;
         if (sel) first.input.setSelectionRange(sel[0], sel[1]);
         else first.input.select();
       } else ok.focus();
@@ -175,7 +199,9 @@
         resolve(val);
       };
       modalResolve.collect = () =>
-        Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.input.value.trim()]));
+        Object.fromEntries(
+          Object.entries(inputs).map(([k, v]) => [k, v.input.type === 'checkbox' ? v.input.checked : v.input.value.trim()])
+        );
     });
   }
   $('#modal').addEventListener('submit', (e) => {
@@ -292,7 +318,9 @@
     state.cleanGen = cm.changeGeneration(true);
     state.file = { path };
     state.selected = path;
-    if (state.project) localStorage.setItem('parchment.lastFile.' + state.project.path, path);
+    if (state.project && isInside(path, state.project.path)) {
+      localStorage.setItem('parchment.lastFile.' + state.project.path, path);
+    }
     for (let d = dirname(path); state.project && isInside(d, state.project.path) && d !== state.project.path; d = dirname(d)) {
       state.expanded.add(d);
     }
@@ -447,19 +475,29 @@
 
   async function refreshTree() {
     if (!state.project) return;
+    const project = state.project.path;
     try {
-      state.tree = await invoke('list_tree');
+      const listing = await invoke('list_tree');
+      if (!state.project || state.project.path !== project) return;
+      state.tree = listing.nodes;
+      state.treeTruncated = listing.truncated;
+      state.treeLoaded = true;
     } catch (e) {
       fail(e);
       return;
     }
     renderTree();
   }
+  const refreshTreeSoon = debounce(refreshTree, 150);
 
   function renderTree() {
     treeEl.innerHTML = '';
     if (!state.project) {
       treeEl.innerHTML = '<div class="tree-empty">Open a folder to see its files.</div>';
+      return;
+    }
+    if (!state.treeLoaded) {
+      treeEl.innerHTML = '<div class="tree-empty">Scanning folder…</div>';
       return;
     }
     if (!state.tree.length) {
@@ -491,6 +529,12 @@
       }
     };
     walk(state.tree, 0);
+    if (state.treeTruncated) {
+      const note = document.createElement('div');
+      note.className = 'tree-empty';
+      note.textContent = 'Large folder: only the first 20,000 entries are shown. Exclude folders in Project settings.';
+      frag.appendChild(note);
+    }
     treeEl.appendChild(frag);
   }
 
@@ -624,29 +668,42 @@
   }
 
   // ---------- projects ----------
-  async function openProject(path) {
-    if (!(await settleCurrent())) return;
-    let info;
-    try {
-      info = await invoke('open_project', { path });
-    } catch (e) {
-      fail(e);
-      return;
-    }
+  const README_RE = /^readme\.md$/i;
+
+  async function activateProject(info) {
     state.project = info;
     state.expanded = new Set();
     state.selected = null;
     state.tree = [];
+    state.treeLoaded = false;
+    state.treeTruncated = false;
     closeFile();
     $('#project-name').textContent = info.name;
     $('#tree-title').textContent = info.name;
-    await refreshTree();
-    const last = localStorage.getItem('parchment.lastFile.' + info.path);
-    const readme = state.tree.find((n) => !n.isDir && /^readme\.md$/i.test(n.name));
-    const toOpen = last && isInside(last, info.path) ? last : readme && readme.path;
-    if (toOpen) {
-      await openFile(toOpen);
-      if (!state.file && readme && toOpen !== readme.path) await openFile(readme.path);
+    renderTree();
+    const [settings] = await Promise.all([invoke('get_project_settings').catch(() => null), refreshTree()]);
+    if (!state.tree.some((n) => !n.isDir)) {
+      state.tree.filter((n) => n.isDir).forEach((n) => state.expanded.add(n.path));
+      renderTree();
+    }
+    const startup = settings ? settings.startup : 'last';
+    let toOpen = null;
+    if (startup === 'last') {
+      const last = localStorage.getItem('parchment.lastFile.' + info.path);
+      if (last && isInside(last, info.path) && (await invoke('path_kind', { path: last })) === 'file') toOpen = last;
+    } else if (startup === 'readme') {
+      const readme = state.tree.find((n) => !n.isDir && README_RE.test(n.name));
+      if (readme) toOpen = readme.path;
+    }
+    if (toOpen) await openFile(toOpen, { focusEditor: false });
+  }
+
+  async function openProject(path) {
+    if (!(await settleCurrent())) return;
+    try {
+      await activateProject(await invoke('open_project', { path }));
+    } catch (e) {
+      fail(e);
     }
   }
 
@@ -656,26 +713,67 @@
   }
 
   async function newProjectDialog() {
-    const recent = await invoke('recent_projects').catch(() => []);
-    const parent = state.project ? dirname(state.project.path) : recent[0] ? dirname(recent[0].path) : '';
     const res = await openModal({
       title: 'New project',
-      text: 'Creates a new folder with a README.md and opens it.',
+      text: 'The chosen folder itself becomes the project. It is created if it does not exist; existing files are kept.',
       fields: [
-        { id: 'name', label: 'Project name', value: '' },
-        { id: 'parent', label: 'Location', value: parent, type: 'folder' },
+        { id: 'path', label: 'Project folder', value: '', type: 'folder', placeholder: '/home/you/notes/my-project' },
+        { id: 'readme', label: 'Add a README.md', value: false, type: 'checkbox', help: 'Only if the folder has none yet.' },
       ],
       okLabel: 'Create',
     });
     if (!res) return;
-    if (!res.name || !res.parent) {
-      fail('Both a name and a location are required');
+    if (!res.path) {
+      fail('Choose a folder for the project');
       return;
     }
     if (!(await settleCurrent())) return;
     try {
-      const info = await invoke('create_project', { parent: res.parent, name: res.name });
-      await openProject(info.path);
+      await activateProject(await invoke('init_project', { path: res.path, createReadme: res.readme }));
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async function projectSettingsDialog() {
+    if (!state.project) return;
+    let current;
+    try {
+      current = await invoke('get_project_settings');
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    const res = await openModal({
+      title: 'Project settings',
+      text: `Saved in ${state.project.name}/.parchment/settings.json`,
+      fields: [
+        {
+          id: 'startup',
+          label: 'When the project opens',
+          type: 'select',
+          value: current.startup,
+          options: [
+            ['last', 'Reopen the last edited file'],
+            ['readme', 'Open README.md automatically'],
+            ['none', 'Open nothing'],
+          ],
+        },
+        { id: 'markdownOnly', label: 'Show only markdown files in the tree', type: 'checkbox', value: current.markdownOnly },
+        { id: 'exclude', label: 'Folders to skip (comma-separated)', value: current.exclude.join(', ') },
+      ],
+      okLabel: 'Save',
+    });
+    if (!res) return;
+    const settings = {
+      startup: res.startup,
+      markdownOnly: res.markdownOnly,
+      exclude: res.exclude.split(',').map((x) => x.trim()).filter(Boolean),
+    };
+    try {
+      await invoke('save_project_settings', { settings });
+      status('Project settings saved');
+      await refreshTree();
     } catch (e) {
       fail(e);
     }
@@ -692,6 +790,39 @@
     renderTree();
   }
 
+  // Opens any file: project files normally, others as standalone documents.
+  async function openAnyFile(path) {
+    if (state.project && isInside(path, state.project.path)) {
+      await openFile(path);
+      return;
+    }
+    try {
+      await openFile(await invoke('open_external_file', { path }));
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async function openFileDialog() {
+    try {
+      const picked = await invoke('plugin:dialog|open', {
+        options: {
+          multiple: false,
+          directory: false,
+          title: 'Open markdown file',
+          filters: [
+            { name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx', 'txt'] },
+            { name: 'All files', extensions: ['*'] },
+          ],
+        },
+      });
+      const path = Array.isArray(picked) ? picked[0] : picked;
+      if (path) await openAnyFile(path);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
   async function projectMenu() {
     const recent = await invoke('recent_projects').catch(() => []);
     const r = $('#project-btn').getBoundingClientRect();
@@ -699,10 +830,59 @@
     showMenu(r.left, r.bottom + 4, [
       { label: 'Open folder…', hint: 'Ctrl+O', action: openProjectDialog },
       { label: 'New project…', hint: 'Ctrl+Shift+N', action: newProjectDialog },
+      { label: 'Open file…', hint: 'Ctrl+Shift+O', action: openFileDialog },
       ...(others.length ? ['-', ...others.map((p) => ({ label: p.name, hint: shortPath(dirname(p.path)), action: () => openProject(p.path) }))] : []),
-      ...(state.project ? ['-', { label: 'Close project', action: closeProject }] : []),
+      ...(state.project
+        ? ['-', { label: 'Project settings…', action: projectSettingsDialog }, { label: 'Close project', action: closeProject }]
+        : []),
     ]);
   }
+
+  // ---------- drag & drop, external changes ----------
+  const dropOverlay = $('#drop-overlay');
+  TAURI.webview.getCurrentWebview().onDragDropEvent(async (event) => {
+    const { type, paths } = event.payload;
+    if (type === 'enter') dropOverlay.classList.toggle('hidden', !(paths && paths.length));
+    else if (type === 'leave') dropOverlay.classList.add('hidden');
+    else if (type === 'drop') {
+      dropOverlay.classList.add('hidden');
+      if (!paths || !paths.length) return;
+      const first = paths[0];
+      const kind = await invoke('path_kind', { path: first });
+      if (kind === 'dir') await openProject(first);
+      else if (kind === 'file') await openAnyFile(first);
+      if (paths.length > 1) status(`Opened ${basename(first)}; only one document can be open at a time`);
+    }
+  });
+
+  async function reloadFromDisk() {
+    const path = state.file.path;
+    if (isDirty()) {
+      status(`${basename(path)} changed on disk; your unsaved edits are kept`);
+      return;
+    }
+    let content;
+    try {
+      content = await invoke('read_file', { path });
+    } catch (_) {
+      status(`${basename(path)} was moved or deleted on disk`, true);
+      return;
+    }
+    if (!state.file || state.file.path !== path || isDirty() || content === cm.getValue()) return;
+    const cursor = cm.getCursor();
+    const scroll = cm.getScrollInfo();
+    cm.setValue(content);
+    state.cleanGen = cm.changeGeneration(true);
+    cm.setCursor(cursor);
+    cm.scrollTo(scroll.left, scroll.top);
+    updateTitle();
+    status(`Reloaded ${basename(path)} (changed on disk)`);
+  }
+
+  TAURI.event.listen('fs-changed', (event) => {
+    refreshTreeSoon();
+    if (state.file && event.payload.includes(state.file.path)) reloadFromDisk();
+  });
 
   function shortPath(p) {
     return p.length > 38 ? '…' + p.slice(-37) : p;
@@ -711,8 +891,8 @@
   async function renderWelcome() {
     const host = $('#welcome-recent');
     $('#welcome-hint').textContent = state.project
-      ? 'Pick a file from the tree, or create one with Ctrl+N.'
-      : 'Ctrl+O opens a folder · Ctrl+Shift+N creates a project';
+      ? 'Pick a file from the tree, create one with Ctrl+N, or drop a file here.'
+      : 'Ctrl+O opens a folder · Ctrl+Shift+N creates a project · or drop a file or folder here';
     host.innerHTML = '';
     if (state.project) return;
     const recent = await invoke('recent_projects').catch(() => []);
@@ -839,6 +1019,7 @@
   $('#new-file-btn').addEventListener('click', () => newEntry(null, false));
   $('#new-folder-btn').addEventListener('click', () => newEntry(null, true));
   $('#refresh-btn').addEventListener('click', refreshTree);
+  $('#settings-btn').addEventListener('click', projectSettingsDialog);
   $('#collapse-btn').addEventListener('click', () => {
     state.expanded.clear();
     renderTree();
@@ -859,7 +1040,7 @@
       const k = e.key.toLowerCase();
       const handlers = {
         s: () => save(),
-        o: () => openProjectDialog(),
+        o: () => (e.shiftKey ? openFileDialog() : openProjectDialog()),
         n: () => (e.shiftKey ? newProjectDialog() : newEntry(null, false)),
         1: () => togglePanel('tree'),
         2: () => togglePanel('editor'),
@@ -876,7 +1057,7 @@
     true
   );
 
-  window.addEventListener('focus', debounce(refreshTree, 200));
+  window.addEventListener('focus', refreshTreeSoon);
   window.addEventListener('resize', debounce(() => {
     collectAnchors();
     syncPreview();

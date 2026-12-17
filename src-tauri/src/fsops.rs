@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 const MAX_RECENT: usize = 12;
 const MAX_DEPTH: usize = 16;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
-const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "__pycache__"];
+const MAX_ENTRIES: usize = 20_000;
+const DEFAULT_EXCLUDES: &[&str] = &["node_modules", "target", "__pycache__"];
+pub const MD_EXTS: &[&str] = &["md", "markdown", "mdown", "mkd", "mdx"];
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ProjectInfo {
@@ -72,60 +74,138 @@ pub fn checked_existing(root: &Path, path: &str, allow_root: bool) -> Result<Pat
     Ok(p)
 }
 
-pub fn create_project_dir(parent: &str, name: &str) -> Result<PathBuf, String> {
-    let parent = canonical_dir(parent)?;
-    let name = validate_name(name)?;
-    let root = parent.join(name);
-    if root.exists() {
-        return Err(format!("{} already exists", path_string(&root)));
+/// Turns `path` into a project folder: creates it (and missing parents) if needed and
+/// optionally adds a README.md. Existing content is never touched.
+pub fn init_project(path: &str, create_readme: bool) -> Result<PathBuf, String> {
+    let raw = Path::new(path.trim());
+    if path.trim().is_empty() || !raw.is_absolute() {
+        return Err("Choose a full folder path for the project".into());
     }
-    fs::create_dir(&root).map_err(|e| e.to_string())?;
-    fs::write(
-        root.join("README.md"),
-        format!("# {name}\n\nWelcome to your new Parchment project.\n"),
-    )
-    .map_err(|e| e.to_string())?;
+    if raw.exists() && !raw.is_dir() {
+        return Err(format!("{path} is a file, not a folder"));
+    }
+    fs::create_dir_all(raw).map_err(|e| format!("{path}: {e}"))?;
+    let root = canonical_dir(path.trim())?;
+    let has_readme = fs::read_dir(&root)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("readme.md"));
+    if create_readme && !has_readme {
+        let name = ProjectInfo::from_path(&root).name;
+        fs::write(root.join("README.md"), format!("# {name}\n"))
+            .map_err(|e| e.to_string())?;
+    }
     Ok(root)
 }
 
-pub fn list_tree(root: &Path) -> Vec<TreeNode> {
-    read_children(root, 0)
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Startup {
+    #[default]
+    Last,
+    Readme,
+    None,
 }
 
-fn read_children(dir: &Path, depth: usize) -> Vec<TreeNode> {
-    if depth > MAX_DEPTH {
+/// Per-project settings, stored in `<project>/.parchment/settings.json`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectSettings {
+    /// Which document to open when the project opens.
+    pub startup: Startup,
+    /// Show only markdown files (and folders containing them) in the tree.
+    pub markdown_only: bool,
+    /// Folder names that are never scanned.
+    pub exclude: Vec<String>,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            startup: Startup::Last,
+            markdown_only: false,
+            exclude: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
+fn settings_file(root: &Path) -> PathBuf {
+    root.join(".parchment").join("settings.json")
+}
+
+pub fn load_settings(root: &Path) -> ProjectSettings {
+    fs::read_to_string(settings_file(root))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_settings(root: &Path, settings: &ProjectSettings) -> Result<(), String> {
+    let file = settings_file(root);
+    fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    write_atomic(&file, &json)
+}
+
+pub fn is_markdown(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MD_EXTS.iter().any(|m| m.eq_ignore_ascii_case(e)))
+}
+
+#[derive(Serialize, Debug)]
+pub struct TreeListing {
+    pub nodes: Vec<TreeNode>,
+    /// True when the scan stopped at `MAX_ENTRIES`.
+    pub truncated: bool,
+}
+
+pub fn list_tree(root: &Path, settings: &ProjectSettings) -> TreeListing {
+    let mut budget = MAX_ENTRIES;
+    let nodes = read_children(root, 0, settings, &mut budget);
+    TreeListing { nodes, truncated: budget == 0 }
+}
+
+fn read_children(dir: &Path, depth: usize, settings: &ProjectSettings, budget: &mut usize) -> Vec<TreeNode> {
+    if depth > MAX_DEPTH || *budget == 0 {
         return Vec::new();
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut nodes: Vec<TreeNode> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                return None;
-            }
-            let file_type = entry.file_type().ok()?;
-            // Symlinked directories are not followed to avoid cycles.
-            let is_dir = file_type.is_dir();
-            if is_dir && SKIPPED_DIRS.contains(&name.as_str()) {
-                return None;
-            }
-            let path = entry.path();
-            let children = if is_dir {
-                read_children(&path, depth + 1)
-            } else {
-                Vec::new()
-            };
-            Some(TreeNode {
-                name,
-                path: path_string(&path),
-                is_dir,
-                children,
-            })
-        })
-        .collect();
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    let mut nodes = Vec::new();
+    for entry in entries {
+        if *budget == 0 {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else { continue };
+        // Symlinked directories are not followed to avoid cycles.
+        let is_dir = file_type.is_dir();
+        if is_dir && settings.exclude.iter().any(|x| x == &name) {
+            continue;
+        }
+        if !is_dir && settings.markdown_only && !is_markdown(&name) {
+            continue;
+        }
+        *budget -= 1;
+        let path = entry.path();
+        let children = if is_dir {
+            read_children(&path, depth + 1, settings, budget)
+        } else {
+            Vec::new()
+        };
+        if is_dir && settings.markdown_only && children.is_empty() && !dir_is_empty(&path) {
+            continue;
+        }
+        nodes.push(TreeNode { name, path: path_string(&path), is_dir, children });
+    }
     nodes.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
@@ -134,17 +214,47 @@ fn read_children(dir: &Path, depth: usize) -> Vec<TreeNode> {
     nodes
 }
 
-pub fn read_file(root: &Path, path: &str) -> Result<String, String> {
-    let p = checked_existing(root, path, false)?;
-    let meta = fs::metadata(&p).map_err(|e| e.to_string())?;
+fn dir_is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(false)
+}
+
+/// Reads a text document, refusing directories, huge files and non-UTF-8 content.
+pub fn read_text(p: &Path) -> Result<String, String> {
+    let meta = fs::metadata(p).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("Not a file".into());
     }
     if meta.len() > MAX_FILE_BYTES {
         return Err("File is too large to open (over 20 MB)".into());
     }
-    let bytes = fs::read(&p).map_err(|e| e.to_string())?;
+    let bytes = fs::read(p).map_err(|e| e.to_string())?;
     String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text".into())
+}
+
+/// Writes via a temporary sibling file and rename, so a crash never leaves a half-written file.
+pub fn write_atomic(target: &Path, content: &str) -> Result<(), String> {
+    let parent = target.parent().ok_or("Invalid path")?;
+    let tmp = parent.join(format!(
+        ".{}.parchment-tmp",
+        target.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let write = || -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(meta) = fs::metadata(target) {
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        fs::rename(&tmp, target)
+    };
+    write().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+pub fn read_file(root: &Path, path: &str) -> Result<String, String> {
+    read_text(&checked_existing(root, path, false)?)
 }
 
 pub fn write_file(root: &Path, path: &str, content: &str) -> Result<(), String> {
@@ -156,24 +266,7 @@ pub fn write_file(root: &Path, path: &str, content: &str) -> Result<(), String> 
         let name = validate_name(&p.file_name().ok_or("Invalid path")?.to_string_lossy())?.to_string();
         checked_existing(root, &path_string(parent), true)?.join(name)
     };
-    let parent = target.parent().ok_or("Invalid path")?;
-    let tmp = parent.join(format!(
-        ".{}.parchment-tmp",
-        target.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let write = || -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(content.as_bytes())?;
-        f.sync_all()?;
-        if let Ok(meta) = fs::metadata(&target) {
-            fs::set_permissions(&tmp, meta.permissions())?;
-        }
-        fs::rename(&tmp, &target)
-    };
-    write().map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        e.to_string()
-    })
+    write_atomic(&target, content)
 }
 
 pub fn create_entry(root: &Path, dir: &str, name: &str, is_dir: bool) -> Result<String, String> {
@@ -283,10 +376,45 @@ mod tests {
         fs::create_dir(root.join("node_modules")).unwrap();
         fs::write(root.join("a.md"), "").unwrap();
         fs::write(root.join("b_dir/c.md"), "").unwrap();
-        let tree = list_tree(&root);
+        fs::create_dir(root.join("code")).unwrap();
+        fs::write(root.join("code/main.rs"), "").unwrap();
+        fs::write(root.join("notes.txt"), "").unwrap();
+        let tree = list_tree(&root, &ProjectSettings::default()).nodes;
         let names: Vec<_> = tree.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, ["b_dir", "a.md"]);
+        assert_eq!(names, ["b_dir", "code", "a.md", "notes.txt"]);
         assert_eq!(tree[0].children[0].name, "c.md");
+
+        let md_only = ProjectSettings { markdown_only: true, ..Default::default() };
+        let names: Vec<_> = list_tree(&root, &md_only).nodes.iter().map(|n| n.name.clone()).collect();
+        assert_eq!(names, ["b_dir", "a.md"]);
+    }
+
+    #[test]
+    fn init_project_uses_folder_itself() {
+        let (_t, root) = setup();
+        fs::write(root.join("existing.md"), "keep").unwrap();
+        let p = init_project(&path_string(&root), false).unwrap();
+        assert_eq!(p, root);
+        assert!(!root.join("README.md").exists());
+        assert_eq!(fs::read_to_string(root.join("existing.md")).unwrap(), "keep");
+
+        let fresh = root.join("a/b");
+        let p = init_project(&path_string(&fresh), true).unwrap();
+        assert!(p.join("README.md").exists());
+        assert!(init_project("relative/path", false).is_err());
+    }
+
+    #[test]
+    fn settings_roundtrip_and_defaults() {
+        let (_t, root) = setup();
+        assert_eq!(load_settings(&root), ProjectSettings::default());
+        let s = ProjectSettings { startup: Startup::Readme, markdown_only: true, exclude: vec![] };
+        save_settings(&root, &s).unwrap();
+        assert_eq!(load_settings(&root), s);
+        fs::write(root.join(".parchment/settings.json"), r#"{"startup":"none"}"#).unwrap();
+        let partial = load_settings(&root);
+        assert_eq!(partial.startup, Startup::None);
+        assert_eq!(partial.exclude, ProjectSettings::default().exclude);
     }
 
     #[test]

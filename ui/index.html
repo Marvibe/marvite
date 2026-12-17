@@ -58,6 +58,9 @@
           <button class="icon-btn sm" id="collapse-btn" title="Collapse all">
             <svg viewBox="0 0 24 24"><path d="m7 15 5-5 5 5"/></svg>
           </button>
+          <button class="icon-btn sm" id="settings-btn" title="Project settings">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          </button>
         </div>
       </div>
       <div id="tree" class="tree" tabindex="0"></div>
@@ -93,6 +96,12 @@
     <span id="status-words"></span>
   </footer>
 
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-card">
+      <strong>Drop to open</strong>
+      <span>A file opens in the editor · a folder opens as a project</span>
+    </div>
+  </div>
   <div id="menu" class="menu hidden" role="menu"></div>
   <div id="modal-backdrop" class="modal-backdrop hidden">
     <form id="modal" class="modal" autocomplete="off">
