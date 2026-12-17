@@ -9,6 +9,13 @@
 
   const PANELS = ['tree', 'editor', 'preview'];
   const MD_EXT = /\.(md|markdown|mdown|mkd|mdx)$/i;
+  const JSON_EXT = /\.json$/i;
+  const DOC_EXT = /\.(md|markdown|mdown|mkd|mdx|json)$/i;
+  const kindOf = (path) => (JSON_EXT.test(path) ? 'json' : 'markdown');
+  const MODES = {
+    markdown: { name: 'gfm', highlightFormatting: true, fencedCodeBlockHighlighting: true },
+    json: { name: 'javascript', json: true },
+  };
   const PREFS_KEY = 'parchment.prefs';
 
   const defaults = {
@@ -17,6 +24,7 @@
     split: 0.5,
     dark: window.matchMedia('(prefers-color-scheme: dark)').matches,
     autosave: false,
+    jsonMode: 'tree',
   };
   const prefs = (() => {
     try {
@@ -233,7 +241,7 @@
 
   // ---------- editor ----------
   const cm = CodeMirror($('#editor-host'), {
-    mode: { name: 'gfm', highlightFormatting: true, fencedCodeBlockHighlighting: true },
+    mode: MODES.markdown,
     lineWrapping: true,
     styleActiveLine: true,
     indentUnit: 2,
@@ -263,6 +271,10 @@
 
   function updateCounts() {
     const text = cm.getValue();
+    if (state.file && state.file.kind === 'json') {
+      $('#status-words').textContent = `${cm.lineCount()} lines · ${text.length} chars`;
+      return;
+    }
     const words = (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu) || []).length;
     $('#status-words').textContent = state.file ? `${words} words · ${text.length} chars` : '';
   }
@@ -314,9 +326,13 @@
       fail(e);
       return;
     }
-    cm.swapDoc(CodeMirror.Doc(content, cm.getOption('mode')));
+    const kind = kindOf(path);
+    cm.swapDoc(CodeMirror.Doc(content, MODES[kind]));
+    cm.setOption('spellcheck', kind === 'markdown');
     state.cleanGen = cm.changeGeneration(true);
-    state.file = { path };
+    state.file = { path, kind };
+    showPreviewKind(kind);
+    if (kind === 'json') jsonView.load(content);
     state.selected = path;
     if (state.project && isInside(path, state.project.path)) {
       localStorage.setItem('parchment.lastFile.' + state.project.path, path);
@@ -337,7 +353,8 @@
 
   function closeFile() {
     state.file = null;
-    cm.swapDoc(CodeMirror.Doc('', cm.getOption('mode')));
+    showPreviewKind('markdown');
+    cm.swapDoc(CodeMirror.Doc('', MODES.markdown));
     state.cleanGen = cm.changeGeneration(true);
     $('#status-path').textContent = state.project ? state.project.path : '';
     showWelcome(true);
@@ -356,6 +373,53 @@
   // ---------- preview ----------
   const previewEl = $('#preview');
   const previewPane = $('#panel-preview');
+  const jsonHost = $('#json-view');
+
+  function showPreviewKind(kind) {
+    previewEl.classList.toggle('hidden', kind === 'json');
+    jsonHost.classList.toggle('hidden', kind !== 'json');
+    previewPane.scrollTop = 0;
+  }
+
+  /** Puts text produced by the JSON view into the editor as one undoable change. */
+  function applyEditorText(text) {
+    const { left, top } = cm.getScrollInfo();
+    const cursor = cm.getCursor();
+    cm.operation(() => {
+      cm.replaceRange(text, CodeMirror.Pos(cm.firstLine(), 0), CodeMirror.Pos(cm.lastLine()), 'jsonview');
+      cm.setCursor(cursor);
+      cm.scrollTo(left, top);
+    });
+  }
+
+  let revealMark = null;
+  function revealLine(line, ch = 0) {
+    if (!prefs.panels.editor) return;
+    cm.setCursor({ line, ch });
+    const y = cm.heightAtLine(line, 'local');
+    cm.scrollTo(null, Math.max(0, y - cm.getScrollInfo().clientHeight / 3));
+    if (revealMark !== null) cm.removeLineClass(revealMark, 'background', 'reveal-line');
+    revealMark = cm.addLineClass(line, 'background', 'reveal-line');
+    const mark = revealMark;
+    setTimeout(() => {
+      cm.removeLineClass(mark, 'background', 'reveal-line');
+      if (revealMark === mark) revealMark = null;
+    }, 1200);
+  }
+
+  const jsonView = window.ParchmentJson.create(jsonHost, {
+    mode: prefs.jsonMode,
+    onModeChange: (mode) => {
+      prefs.jsonMode = mode;
+      savePrefs();
+    },
+    onEdit: applyEditorText,
+    onReveal: revealLine,
+    onUndo: () => cm.undo(),
+    onRedo: () => cm.redo(),
+    showMenu: (x, y, items) => showMenu(x, y, items),
+    status,
+  });
   let renderSeq = 0;
   let lineAnchors = [];
   let lastRenderMs = 0;
@@ -442,6 +506,11 @@
     if (!state.file) {
       previewEl.innerHTML = '<div class="preview-empty">Nothing to preview</div>';
       lineAnchors = [];
+      return;
+    }
+    if (state.file.kind === 'json') {
+      lineAnchors = [];
+      jsonView.update(cm.getValue());
       return;
     }
     const t0 = performance.now();
@@ -616,8 +685,8 @@
         rel = decodeURI(rel);
       } catch (_) {}
       const target = resolvePath(dirname(state.file.path), rel);
-      if (MD_EXT.test(target)) openFile(target);
-      else status('Only markdown files can be opened from links');
+      if (DOC_EXT.test(target)) openFile(target);
+      else status('Only markdown and JSON files can be opened from links');
     }
   });
 
@@ -639,6 +708,7 @@
     folder: '<svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
     md: '<svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M8.5 16v-4l2 2.2 2-2.2v4M15.5 12v4m-1.3-1.3 1.3 1.3 1.3-1.3"/></svg>',
     file: '<svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5"/></svg>',
+    json: '<svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M10 11.5c-1 0-1.3.5-1.3 1.2v.6c0 .5-.3.8-.9.8.6 0 .9.3.9.8v.6c0 .7.3 1.2 1.3 1.2M14 11.5c1 0 1.3.5 1.3 1.2v.6c0 .5.3.8.9.8-.6 0-.9.3-.9.8v.6c0 .7-.3 1.2-1.3 1.2"/></svg>',
   };
 
   async function refreshTree() {
@@ -676,7 +746,7 @@
     const walk = (nodes, depth) => {
       for (const node of nodes) {
         const row = document.createElement('div');
-        row.className = 'tree-row' + (node.isDir ? ' dir' : MD_EXT.test(node.name) ? ' md' : ' other');
+        row.className = 'tree-row' + (node.isDir ? ' dir' : DOC_EXT.test(node.name) ? ' md' : ' other');
         row.dataset.path = node.path;
         row.dataset.dir = node.isDir ? '1' : '';
         row.style.paddingLeft = 10 + depth * 14 + 'px';
@@ -686,7 +756,7 @@
         if (node.path === state.selected) row.classList.add('selected');
         row.innerHTML =
           `<span class="twisty">${node.isDir ? ICONS.chevron : ''}</span>` +
-          `<span class="ficon">${node.isDir ? ICONS.folder : MD_EXT.test(node.name) ? ICONS.md : ICONS.file}</span>`;
+          `<span class="ficon">${node.isDir ? ICONS.folder : MD_EXT.test(node.name) ? ICONS.md : JSON_EXT.test(node.name) ? ICONS.json : ICONS.file}</span>`;
         const label = document.createElement('span');
         label.className = 'fname';
         label.textContent = node.name;
@@ -927,7 +997,7 @@
             ['none', 'Open nothing'],
           ],
         },
-        { id: 'markdownOnly', label: 'Show only markdown files in the tree', type: 'checkbox', value: current.markdownOnly },
+        { id: 'markdownOnly', label: 'Show only markdown and JSON files in the tree', type: 'checkbox', value: current.markdownOnly },
         { id: 'exclude', label: 'Folders to skip (comma-separated)', value: current.exclude.join(', ') },
       ],
       okLabel: 'Save',
@@ -979,7 +1049,7 @@
           directory: false,
           title: 'Open markdown file',
           filters: [
-            { name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx', 'txt'] },
+            { name: 'Markdown and JSON', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx', 'json', 'txt'] },
             { name: 'All files', extensions: ['*'] },
           ],
         },

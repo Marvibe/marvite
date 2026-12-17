@@ -8,7 +8,8 @@ const MAX_DEPTH: usize = 16;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000;
 const DEFAULT_EXCLUDES: &[&str] = &["node_modules", "target", "__pycache__"];
-pub const MD_EXTS: &[&str] = &["md", "markdown", "mdown", "mkd", "mdx"];
+/// Extensions Parchment edits; the "documents only" tree filter keeps these.
+pub const DOC_EXTS: &[&str] = &["md", "markdown", "mdown", "mkd", "mdx", "json"];
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ProjectInfo {
@@ -147,11 +148,11 @@ pub fn save_settings(root: &Path, settings: &ProjectSettings) -> Result<(), Stri
     write_atomic(&file, &json)
 }
 
-pub fn is_markdown(name: &str) -> bool {
+pub fn is_document(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| MD_EXTS.iter().any(|m| m.eq_ignore_ascii_case(e)))
+        .is_some_and(|e| DOC_EXTS.iter().any(|m| m.eq_ignore_ascii_case(e)))
 }
 
 #[derive(Serialize, Debug)]
@@ -191,7 +192,7 @@ fn read_children(dir: &Path, depth: usize, settings: &ProjectSettings, budget: &
         if is_dir && settings.exclude.iter().any(|x| x == &name) {
             continue;
         }
-        if !is_dir && settings.markdown_only && !is_markdown(&name) {
+        if !is_dir && settings.markdown_only && !is_document(&name) {
             continue;
         }
         *budget -= 1;
@@ -399,14 +400,15 @@ mod tests {
         fs::create_dir(root.join("code")).unwrap();
         fs::write(root.join("code/main.rs"), "").unwrap();
         fs::write(root.join("notes.txt"), "").unwrap();
+        fs::write(root.join("data.JSON"), "").unwrap();
         let tree = list_tree(&root, &ProjectSettings::default()).nodes;
         let names: Vec<_> = tree.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, ["b_dir", "code", "a.md", "notes.txt"]);
+        assert_eq!(names, ["b_dir", "code", "a.md", "data.JSON", "notes.txt"]);
         assert_eq!(tree[0].children[0].name, "c.md");
 
         let md_only = ProjectSettings { markdown_only: true, ..Default::default() };
         let names: Vec<_> = list_tree(&root, &md_only).nodes.iter().map(|n| n.name.clone()).collect();
-        assert_eq!(names, ["b_dir", "a.md"]);
+        assert_eq!(names, ["b_dir", "a.md", "data.JSON"]);
     }
 
     #[test]

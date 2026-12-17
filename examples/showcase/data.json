@@ -1,0 +1,27 @@
+{
+  "name": "parchment",
+  "version": "0.2.0",
+  "private": true,
+  "tags": ["markdown", "json", "editor"],
+  "build": {"target": "appimage", "release": true},
+  "authors": [
+    {
+      "name": "Slav",
+      "role": "owner",
+      "commits": 412
+    },
+    {
+      "name": "Ada",
+      "role": "reviewer",
+      "commits": 57
+    },
+    {
+      "name": "Linus",
+      "role": "contributor",
+      "commits": 3,
+      "email": null
+    }
+  ],
+  "big": 12345678901234567890,
+  "notes": "Edits keep the rest of the file untouched"
+}

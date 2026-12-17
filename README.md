@@ -1,6 +1,6 @@
 # Parchment
 
-A clean desktop markdown editor in the spirit of MarkText: a project file tree, a source editor and a
+A clean desktop markdown and JSON editor in the spirit of MarkText: a project file tree, a source editor and a
 live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend, system webview).
 
 ## Features
@@ -14,7 +14,7 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
   The last project reopens on start.
 - **Project settings** (gear in the tree header, or the project menu), saved in
   `<project>/.parchment/settings.json`: what opens with the project (last edited file, README.md, or
-  nothing), markdown-only tree, and folders to skip (default `node_modules`, `target`, `__pycache__`).
+  nothing), a tree with only markdown and JSON files, and folders to skip (default `node_modules`, `target`, `__pycache__`).
 - **File tree**: scanned in the background when a project opens and kept in sync with the disk, so
   files created, renamed or deleted elsewhere show up automatically. An open file that changes on disk
   is reloaded unless it has unsaved edits. Hidden files and folders are not shown.
@@ -32,6 +32,22 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
   Editor and preview scroll together in both directions. Editing re-renders only the blocks that
   changed, diagrams render nearest-first without blocking input, and wide diagrams scroll sideways
   instead of shrinking.
+- **JSON files** open with JSON highlighting in the editor and a structured view in the preview panel,
+  with two modes:
+  - **Tree**: expand and collapse objects and arrays; click a value to edit it, double-click a key to
+    rename it, and click a type badge to convert between string, number, boolean, null, object and
+    array. Drag the grip to reorder items or move them into another object or array. Row buttons and
+    the right-click menu add, insert, duplicate and delete. Clicking a row jumps to its line in the
+    editor.
+  - **Grid**: a table of the current object (key, value, type) or array (one column per key for
+    arrays of objects). Click a cell to edit it or an empty cell to add that key, double-click a
+    column header to rename the key in every row, drag rows to reorder, and open nested values
+    (`{3}`, `[5]`) with the breadcrumb leading back.
+
+  Edits in the view rewrite only what changed, so the rest of the file keeps its formatting, key
+  order, duplicate keys and number spelling. `Ctrl+Z` undoes view edits like editor ones. While the
+  text doesn't parse, the view shows the error with a link to its position and pauses editing.
+  Large arrays show the first 500 entries with a button for the rest.
 - Light and dark themes.
 
 Try it on `examples/showcase/`.
@@ -91,6 +107,7 @@ src-tauri/          Rust backend (Tauri app)
 ui/                 frontend, served as-is (no Node/npm build step)
   app.js            panels, tree, editor, projects, shortcuts
   render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering
+  json-view.js      JSON parser/serializer that preserves formatting, and the Tree/Grid editor
   vendor/           pinned third-party libraries
 examples/showcase/  sample project
 ```
