@@ -86,6 +86,8 @@ WebKitGTK and runs on similar or newer distros. Running an AppImage needs FUSE (
 src-tauri/          Rust backend (Tauri app)
   src/main.rs       commands exposed to the UI, project state, recent projects
   src/fsops.rs      file/project operations, confined to the open project folder (+ tests)
+  icons/            app icon: icon.svg is the editable source; regenerate the PNGs with
+                    `cargo tauri icon <1024px PNG export>` and keep the files listed in tauri.conf.json
 ui/                 frontend, served as-is (no Node/npm build step)
   app.js            panels, tree, editor, projects, shortcuts
   render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering
