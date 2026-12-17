@@ -44,8 +44,18 @@ scripts/run.sh               # or: scripts/run.sh --release
 
 Tests for the filesystem layer: `cargo test`.
 
-Installable bundles (`.deb`, `.AppImage`) need the Tauri CLI: `cargo install tauri-cli --version "^2"`
-then `cargo tauri build`.
+### AppImage
+
+```bash
+scripts/build-appimage.sh                # → target/release/bundle/appimage/Parchment_<version>_amd64.AppImage
+scripts/build-appimage.sh --smoke-test   # also launches it for 8 seconds to check it starts
+```
+
+The script needs no sudo. It uses the system WebKitGTK dev packages if present, otherwise builds the
+local sysroot (as above). It installs `tauri-cli` 2.x with `cargo install` if it's missing, and Tauri
+downloads linuxdeploy into the build folder on the first run (network required). The AppImage bundles
+WebKitGTK and runs on similar or newer distros. Running an AppImage needs FUSE (`libfuse2`), or
+`APPIMAGE_EXTRACT_AND_RUN=1`. Add `--verbose` to see full linuxdeploy output.
 
 ## Layout
 
