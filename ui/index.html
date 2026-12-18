@@ -44,8 +44,16 @@
   <main id="workspace">
     <aside id="panel-tree" class="panel">
       <div class="panel-header">
+        <div class="seg side-modes" role="tablist" aria-label="Side panel view">
+          <button class="icon-btn side-mode" data-view="files" role="tab" title="Files">
+            <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+          </button>
+          <button class="icon-btn side-mode" data-view="outline" role="tab" title="Document outline">
+            <svg viewBox="0 0 24 24"><path d="M4 6h.01M8 6h12M7 12h.01M11 12h9M7 18h.01M11 18h9"/></svg>
+          </button>
+        </div>
         <span class="panel-title" id="tree-title">Files</span>
-        <div class="panel-actions">
+        <div class="panel-actions" id="tree-actions">
           <button class="icon-btn sm" id="new-file-btn" title="New file (Ctrl+N)">
             <svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg>
           </button>
@@ -64,28 +72,34 @@
         </div>
       </div>
       <div id="tree" class="tree" tabindex="0"></div>
+      <div id="outline" class="tree outline hidden" tabindex="0"></div>
     </aside>
     <div class="splitter" id="split-tree" data-split="tree"></div>
-    <section id="panel-editor" class="panel">
-      <div id="editor-host"></div>
-      <div id="welcome" class="welcome">
-        <div class="welcome-inner">
-          <h1>Parchment</h1>
-          <p class="muted">A quiet place to write markdown.</p>
-          <div class="welcome-actions">
-            <button class="primary" id="welcome-open">Open folder…</button>
-            <button id="welcome-new">New project…</button>
+    <div id="doc-area">
+      <div id="tabbar" class="tabbar hidden" role="tablist" aria-label="Open files"></div>
+      <div id="doc-panels">
+        <section id="panel-editor" class="panel">
+          <div id="editor-host"></div>
+          <div id="welcome" class="welcome">
+            <div class="welcome-inner">
+              <h1>Parchment</h1>
+              <p class="muted">A quiet place to write markdown.</p>
+              <div class="welcome-actions">
+                <button class="primary" id="welcome-open">Open folder…</button>
+                <button id="welcome-new">New project…</button>
+              </div>
+              <div id="welcome-recent"></div>
+              <p class="muted small" id="welcome-hint"></p>
+            </div>
           </div>
-          <div id="welcome-recent"></div>
-          <p class="muted small" id="welcome-hint"></p>
-        </div>
+        </section>
+        <div class="splitter" id="split-main" data-split="main"></div>
+        <section id="panel-preview" class="panel">
+          <article id="preview" class="markdown-body"></article>
+          <div id="json-view" class="hidden"></div>
+        </section>
       </div>
-    </section>
-    <div class="splitter" id="split-main" data-split="main"></div>
-    <section id="panel-preview" class="panel">
-      <article id="preview" class="markdown-body"></article>
-      <div id="json-view" class="hidden"></div>
-    </section>
+    </div>
   </main>
 
   <footer id="statusbar">
@@ -110,6 +124,7 @@
       <p id="modal-text" class="muted"></p>
       <div id="modal-fields"></div>
       <div class="modal-buttons">
+        <button type="button" id="modal-alt" class="hidden"></button>
         <button type="button" id="modal-cancel">Cancel</button>
         <button type="submit" class="primary" id="modal-ok">OK</button>
       </div>
@@ -124,6 +139,7 @@
   <script src="vendor/codemirror/mode/htmlmixed.js"></script>
   <script src="vendor/codemirror/mode/clike.js"></script>
   <script src="vendor/codemirror/mode/python.js"></script>
+  <script src="vendor/codemirror/addon/simple.js"></script>
   <script src="vendor/codemirror/mode/rust.js"></script>
   <script src="vendor/codemirror/mode/shell.js"></script>
   <script src="vendor/codemirror/mode/yaml.js"></script>

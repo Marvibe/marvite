@@ -286,6 +286,9 @@
     grip: '<svg viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.2"/><circle cx="15" cy="6" r="1.2"/><circle cx="9" cy="12" r="1.2"/><circle cx="15" cy="12" r="1.2"/><circle cx="9" cy="18" r="1.2"/><circle cx="15" cy="18" r="1.2"/></svg>',
     plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
     copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></svg>',
+    // Mode switch: an indented hierarchy for Tree, a table for Grid.
+    modeTree: '<svg viewBox="0 0 24 24"><rect x="3" y="3.5" width="6" height="4.5" rx="1"/><rect x="12" y="10" width="9" height="4" rx="1"/><rect x="12" y="16.5" width="9" height="4" rx="1"/><path d="M6 8v10.5h6M6 12h6"/></svg>',
+    modeGrid: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 14.75h18M9.5 4v16"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5L18 7M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7"/></svg>',
   };
 
@@ -336,7 +339,10 @@
     const modes = el('div', 'seg jv-modes');
     const modeBtns = {};
     for (const m of ['tree', 'grid']) {
-      const b = text('button', 'jv-mode', m === 'tree' ? 'Tree' : 'Grid');
+      const b = el('button', 'jv-mode', m === 'tree' ? ICON.modeTree : ICON.modeGrid);
+      const label = m === 'tree' ? 'Tree view' : 'Grid view';
+      b.title = label;
+      b.setAttribute('aria-label', label);
       b.dataset.mode = m;
       modes.appendChild(b);
       modeBtns[m] = b;
@@ -682,7 +688,10 @@
     // ---------- rendering ----------
     function render() {
       if (editing) editing.finish(false);
-      for (const m in modeBtns) modeBtns[m].classList.toggle('active', m === mode);
+      for (const m in modeBtns) {
+        modeBtns[m].classList.toggle('active', m === mode);
+        modeBtns[m].setAttribute('aria-pressed', String(m === mode));
+      }
       expandBtn.classList.toggle('hidden', mode !== 'tree');
       collapseBtn.classList.toggle('hidden', mode !== 'tree');
       crumbs.classList.toggle('hidden', mode !== 'grid');

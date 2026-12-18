@@ -15,16 +15,26 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
 - **Project settings** (gear in the tree header, or the project menu), saved in
   `<project>/.parchment/settings.json`: what opens with the project (last edited file, README.md, or
   nothing), a tree with only markdown and JSON files, and folders to skip (default `node_modules`, `target`, `__pycache__`).
+- **Tabs**: every opened file gets a tab above the editor and preview. Close it with the × button,
+  middle-click or `Ctrl+W`; switch with `Ctrl+Tab` / `Ctrl+Shift+Tab` (or `Ctrl+PageDown` / `PageUp`);
+  drag to reorder; right-click for close others / to the right / saved / all. Unsaved edits stay in
+  their tab when you switch, and closing a tab with unsaved edits asks to save. Open tabs are restored
+  when the project reopens (with the "last edited file" startup setting).
+- **Unsaved changes** are shown in orange: the file icon in its tab and in the tree (and the folders
+  above it), with a dot in place of the tab's close button. `Ctrl+Shift+S` saves all tabs.
+- **Files / Outline**: the switch at the top of the left panel flips between the file tree and an
+  outline of the current document (markdown headings, or the top-level keys of a JSON file). Click
+  a heading to jump to it; the section under the cursor is highlighted.
 - **File tree**: scanned in the background when a project opens and kept in sync with the disk, so
   files created, renamed or deleted elsewhere show up automatically. An open file that changes on disk
   is reloaded unless it has unsaved edits. Hidden files and folders are not shown.
 - **Files**: create files/folders (`Ctrl+N`, toolbar, or right-click), rename (`F2`), delete (`Del`,
   moves to the system trash), open by clicking.
-- **Drag & drop**: drop a file onto the window to open it (files outside the project open as standalone
+- **Drag & drop**: drop files onto the window to open them in tabs (files outside the project open as standalone
   documents without changing the project), or drop a folder to open it as a project. `Ctrl+Shift+O`
   opens a file through a dialog.
 - **Editor**: CodeMirror with GFM highlighting, list continuation, search (`Ctrl+F`), `Ctrl+S` to save,
-  optional autosave; unsaved edits are saved when you switch files or close the window.
+  optional autosave; unsaved edits in every tab are saved when you close the window.
 - **Preview**: GitHub-flavoured markdown with tables, task lists (click to toggle in the source),
   syntax-highlighted code, **Mermaid** diagrams (flowchart, sequence, class, gantt, pie, …),
   **KaTeX** math (`$inline$`, `$$block$$`, or ```` ```math ```` fences), local images, heading anchors,
@@ -34,6 +44,7 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
   instead of shrinking.
 - **JSON files** open with JSON highlighting in the editor and a structured view in the preview panel,
   with two modes:
+  Switch modes with the two icons at the top left of the view.
   - **Tree**: expand and collapse objects and arrays; click a value to edit it, double-click a key to
     rename it, and click a type badge to convert between string, number, boolean, null, object and
     array. Drag the grip to reorder items or move them into another object or array. Row buttons and
@@ -102,8 +113,10 @@ WebKitGTK and runs on similar or newer distros. Running an AppImage needs FUSE (
 src-tauri/          Rust backend (Tauri app)
   src/main.rs       commands exposed to the UI, project state, recent projects
   src/fsops.rs      file/project operations, confined to the open project folder (+ tests)
-  icons/            app icon: icon.svg is the editable source; regenerate the PNGs with
-                    `cargo tauri icon <1024px PNG export>` and keep the files listed in tauri.conf.json
+  icons/            app icon: icon.svg is the editable source. The PNGs listed in tauri.conf.json
+                    (16–512 px) go to usr/share/icons/hicolor/<size>/apps/parchment.png in the
+                    AppImage and icon.svg to hicolor/scalable; icon.png is also the window icon.
+                    After changing the SVG, re-export every listed size.
 ui/                 frontend, served as-is (no Node/npm build step)
   app.js            panels, tree, editor, projects, shortcuts
   render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering

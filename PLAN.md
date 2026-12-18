@@ -28,7 +28,8 @@
 3. Editor with dirty indicator, `Ctrl+S` save, autosave on switch, word count.
 4. Live preview (debounced) with tables, code highlight, task lists, math, Mermaid; scroll sync editor → preview.
 5. Light/dark theme toggle; panel visibility + sizes persisted in localStorage.
+6. Tabs for open files (close, reorder, restore), unsaved-change marks on tabs and tree, outline view.
 
 ## Later
 
-Export to HTML/PDF, file watcher for external changes, tabs, outline panel, PlantUML (needs server or Java), image paste.
+Export to HTML/PDF, PlantUML (needs server or Java), image paste.

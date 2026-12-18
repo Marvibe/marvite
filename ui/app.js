@@ -25,6 +25,7 @@
     dark: window.matchMedia('(prefers-color-scheme: dark)').matches,
     autosave: false,
     jsonMode: 'tree',
+    sideView: 'files',
   };
   const prefs = (() => {
     try {
@@ -42,8 +43,10 @@
     tree: [],
     expanded: new Set(),
     selected: null,
+    // Open documents, in tab order: { path, kind, doc (CodeMirror.Doc), cleanGen, docKind, wasDirty }.
+    tabs: [],
+    // The active tab, or null when nothing is open.
     file: null,
-    cleanGen: 0,
   };
 
   // ---------- path helpers ----------
@@ -130,7 +133,10 @@
 
   // ---------- modal dialogs ----------
   let modalResolve = null;
-  function openModal({ title, text = '', fields = [], okLabel = 'OK', danger = false }) {
+  // Resolves with the field values on OK, null on Cancel, or ALT when the optional third button
+  // (altLabel) is pressed.
+  const ALT = Object.freeze({ alt: true });
+  function openModal({ title, text = '', fields = [], okLabel = 'OK', danger = false, altLabel = null }) {
     if (modalResolve) modalResolve(null);
     $('#modal-title').textContent = title;
     $('#modal-text').textContent = text;
@@ -138,6 +144,8 @@
     const ok = $('#modal-ok');
     ok.textContent = okLabel;
     ok.classList.toggle('danger', danger);
+    $('#modal-alt').textContent = altLabel || '';
+    $('#modal-alt').classList.toggle('hidden', !altLabel);
     const host = $('#modal-fields');
     host.innerHTML = '';
     const inputs = {};
@@ -217,6 +225,7 @@
     if (modalResolve) modalResolve(modalResolve.collect());
   });
   $('#modal-cancel').addEventListener('click', () => modalResolve && modalResolve(null));
+  $('#modal-alt').addEventListener('click', () => modalResolve && modalResolve(ALT));
   $('#modal-backdrop').addEventListener('mousedown', (e) => {
     if (e.target.id === 'modal-backdrop' && modalResolve) modalResolve(null);
   });
@@ -256,7 +265,10 @@
     },
   });
 
-  const isDirty = () => !!state.file && !cm.isClean(state.cleanGen);
+  const tabDirty = (tab) => !!tab && !tab.doc.isClean(tab.cleanGen);
+  const isDirty = () => tabDirty(state.file);
+  const anyDirty = () => state.tabs.some(tabDirty);
+  const tabFor = (path) => state.tabs.find((t) => t.path === path) || null;
 
   function updateTitle() {
     const dirty = isDirty();
@@ -284,14 +296,16 @@
     $('#status-pos').textContent = state.file ? `Ln ${c.line + 1}, Col ${c.ch + 1}` : '';
   }
 
-  async function save() {
-    if (!state.file) return true;
-    const gen = cm.changeGeneration();
+  /** Writes one tab (the active one by default) to disk. */
+  async function save(tab = state.file) {
+    if (!tab) return true;
+    const gen = tab.doc.changeGeneration();
     try {
-      await invoke('write_file', { path: state.file.path, content: cm.getValue() });
-      state.cleanGen = gen;
+      await invoke('write_file', { path: tab.path, content: tab.doc.getValue() });
+      tab.cleanGen = gen;
       updateTitle();
-      status('Saved');
+      updateDirtyMarks();
+      status('Saved ' + basename(tab.path));
       return true;
     } catch (e) {
       fail('Save failed: ' + e);
@@ -299,15 +313,25 @@
     }
   }
 
+  async function saveAll() {
+    let ok = true;
+    for (const tab of state.tabs.filter(tabDirty)) ok = (await save(tab)) && ok;
+    return ok;
+  }
+
   const autosave = debounce(() => {
     if (prefs.autosave && isDirty()) save();
   }, 1500);
 
-  // Saves pending edits before the current document goes away. Returns false to abort.
-  async function settleCurrent() {
-    if (!isDirty()) return true;
-    if (await save()) return true;
-    return confirm('Discard changes?', `"${basename(state.file.path)}" could not be saved.`, 'Discard', true);
+  /**
+   * Saves every tab with unsaved edits before all documents go away (project switch, quit).
+   * Returns false to abort.
+   */
+  async function settleAll() {
+    if (!anyDirty()) return true;
+    if (await saveAll()) return true;
+    const names = state.tabs.filter(tabDirty).map((t) => basename(t.path)).join(', ');
+    return confirm('Discard changes?', `Could not save: ${names}.`, 'Discard', true);
   }
 
   function showWelcome(show) {
@@ -316,60 +340,299 @@
     if (show) renderWelcome();
   }
 
+  function rememberOpenTabs() {
+    if (!state.project) return;
+    const inside = state.tabs.filter((t) => isInside(t.path, state.project.path)).map((t) => t.path);
+    localStorage.setItem('parchment.tabs.' + state.project.path, JSON.stringify(inside));
+    if (state.file && isInside(state.file.path, state.project.path)) {
+      localStorage.setItem('parchment.lastFile.' + state.project.path, state.file.path);
+    }
+  }
+
+  /** Loads a file into a new tab (placed after the active one) without showing it. */
+  async function loadTab(path) {
+    const content = await invoke('read_file', { path });
+    const kind = kindOf(path);
+    const doc = CodeMirror.Doc(content, MODES[kind]);
+    const tab = { path, kind, doc, cleanGen: doc.changeGeneration(true), docKind: kind, wasDirty: false };
+    const at = state.file ? state.tabs.indexOf(state.file) + 1 : state.tabs.length;
+    state.tabs.splice(at, 0, tab);
+    return tab;
+  }
+
+  /** Shows a file: switches to its tab, or opens a new tab for it. */
   async function openFile(path, { focusEditor = true } = {}) {
-    if (state.file && state.file.path === path) return;
-    if (!(await settleCurrent())) return;
-    let content;
-    try {
-      content = await invoke('read_file', { path });
-    } catch (e) {
-      fail(e);
+    let tab = tabFor(path);
+    if (!tab) {
+      try {
+        tab = await loadTab(path);
+      } catch (e) {
+        fail(e);
+        return;
+      }
+    }
+    activateTab(tab, { focusEditor });
+  }
+
+  function activateTab(tab, { focusEditor = true } = {}) {
+    if (state.file === tab) {
+      if (prefs.panels.editor && focusEditor) cm.focus();
       return;
     }
-    const kind = kindOf(path);
-    cm.swapDoc(CodeMirror.Doc(content, MODES[kind]));
-    cm.setOption('spellcheck', kind === 'markdown');
-    state.cleanGen = cm.changeGeneration(true);
-    state.file = { path, kind };
-    showPreviewKind(kind);
-    if (kind === 'json') jsonView.load(content);
-    state.selected = path;
-    if (state.project && isInside(path, state.project.path)) {
-      localStorage.setItem('parchment.lastFile.' + state.project.path, path);
+    // Leaving a tab keeps its edits in memory (it stays marked as unsaved); autosave still applies.
+    if (prefs.autosave && isDirty()) save();
+    cm.swapDoc(tab.doc);
+    if (tab.docKind !== tab.kind) {
+      cm.setOption('mode', MODES[tab.kind]);
+      tab.docKind = tab.kind;
     }
+    cm.setOption('spellcheck', tab.kind === 'markdown');
+    state.file = tab;
+    showPreviewKind(tab.kind);
+    if (tab.kind === 'json') jsonView.load(tab.doc.getValue());
+    const path = tab.path;
+    state.selected = path;
     for (let d = dirname(path); state.project && isInside(d, state.project.path) && d !== state.project.path; d = dirname(d)) {
       state.expanded.add(d);
     }
+    rememberOpenTabs();
     showWelcome(false);
     renderTree();
+    renderTabs();
+    scrollTabIntoView(tab);
     updateTitle();
     updateCounts();
     updateCursor();
     $('#status-path').textContent = relToProject(path);
     renderPreview(true);
+    renderOutline();
     cm.refresh();
     if (prefs.panels.editor && focusEditor) cm.focus();
   }
 
+  /** Closes one tab, asking what to do with unsaved edits. Returns false if cancelled. */
+  async function closeTab(tab) {
+    if (!tab) return true;
+    if (tabDirty(tab)) {
+      const res = await openModal({
+        title: `Save changes to "${basename(tab.path)}"?`,
+        text: 'Your changes will be lost if you don\u2019t save them.',
+        okLabel: 'Save',
+        altLabel: 'Don\u2019t save',
+      });
+      if (res === null) return false;
+      if (res !== ALT && !(await save(tab))) return false;
+    }
+    dropTab(tab);
+    return true;
+  }
+
+  /** Removes a tab without asking; shows a neighbour if it was the active one. */
+  function dropTab(tab) {
+    const i = state.tabs.indexOf(tab);
+    if (i < 0) return;
+    state.tabs.splice(i, 1);
+    if (state.file === tab) {
+      const next = state.tabs[i] || state.tabs[i - 1];
+      if (next) {
+        state.file = null;
+        activateTab(next, { focusEditor: false });
+      } else {
+        closeFile();
+      }
+    } else {
+      renderTabs();
+      renderTree();
+    }
+    rememberOpenTabs();
+  }
+
+  async function closeTabs(tabs) {
+    for (const tab of tabs) if (!(await closeTab(tab))) return false;
+    return true;
+  }
+
+  /** Forgets every tab without asking (callers settle unsaved edits first). */
+  function dropAllTabs() {
+    state.tabs = [];
+    closeFile();
+  }
+
+  /** Shows the empty state (no active document). */
   function closeFile() {
     state.file = null;
     showPreviewKind('markdown');
     cm.swapDoc(CodeMirror.Doc('', MODES.markdown));
-    state.cleanGen = cm.changeGeneration(true);
     $('#status-path').textContent = state.project ? state.project.path : '';
     showWelcome(true);
+    renderTabs();
+    renderTree();
     updateTitle();
     updateCounts();
     updateCursor();
     renderPreview(true);
+    renderOutline();
+  }
+
+  // ---------- tab bar ----------
+  const tabbarEl = $('#tabbar');
+  const fileIcon = (name) => (MD_EXT.test(name) ? ICONS.md : JSON_EXT.test(name) ? ICONS.json : ICONS.file);
+  const CLOSE_ICON = '<svg class="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg><span class="dot"></span>';
+
+  function renderTabs() {
+    tabbarEl.classList.toggle('hidden', !state.tabs.length);
+    tabbarEl.innerHTML = '';
+    // Same-named files get their folder shown so they can be told apart.
+    const counts = new Map();
+    for (const t of state.tabs) counts.set(basename(t.path), (counts.get(basename(t.path)) || 0) + 1);
+    for (const tab of state.tabs) {
+      const name = basename(tab.path);
+      const el = document.createElement('div');
+      el.className = 'tab' + (MD_EXT.test(name) ? ' md' : '') + (tab === state.file ? ' active' : '') + (tabDirty(tab) ? ' dirty' : '');
+      el.setAttribute('role', 'tab');
+      el.setAttribute('aria-selected', String(tab === state.file));
+      el.draggable = true;
+      el.title = relToProject(tab.path) + (tabDirty(tab) ? ' (unsaved changes)' : '');
+      el._tab = tab;
+      el.innerHTML = `<span class="ficon">${fileIcon(name)}</span><span class="tname"></span>`;
+      el.querySelector('.tname').textContent = name;
+      if (counts.get(name) > 1) {
+        const dir = document.createElement('span');
+        dir.className = 'tdir';
+        dir.textContent = basename(dirname(tab.path));
+        el.appendChild(dir);
+      }
+      const close = document.createElement('button');
+      close.className = 'tab-close';
+      close.title = 'Close (Ctrl+W)';
+      close.setAttribute('aria-label', 'Close ' + name);
+      close.innerHTML = CLOSE_ICON;
+      el.appendChild(close);
+      tab.wasDirty = tabDirty(tab);
+      tabbarEl.appendChild(el);
+    }
+  }
+
+  function scrollTabIntoView(tab) {
+    const el = Array.from(tabbarEl.children).find((n) => n._tab === tab);
+    if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  /** Refreshes unsaved-change marks on tabs and tree rows after edits or saves. */
+  function updateDirtyMarks() {
+    let changed = false;
+    for (const tab of state.tabs) {
+      const d = tabDirty(tab);
+      if (d !== tab.wasDirty) {
+        tab.wasDirty = d;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    renderTabs();
+    markTreeDirty();
+  }
+
+  const tabOf = (e) => {
+    const el = e.target.closest('.tab');
+    return el ? el._tab : null;
+  };
+
+  tabbarEl.addEventListener('mousedown', (e) => {
+    // Middle click closes; preventing default stops the autoscroll cursor.
+    if (e.button === 1 && tabOf(e)) e.preventDefault();
+  });
+  tabbarEl.addEventListener('auxclick', (e) => {
+    const tab = tabOf(e);
+    if (e.button === 1 && tab) closeTab(tab);
+  });
+  tabbarEl.addEventListener('click', (e) => {
+    const tab = tabOf(e);
+    if (!tab) return;
+    if (e.target.closest('.tab-close')) closeTab(tab);
+    else activateTab(tab);
+  });
+  tabbarEl.addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      tabbarEl.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+  tabbarEl.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const tab = tabOf(e);
+    if (!tab) return;
+    const others = state.tabs.filter((t) => t !== tab);
+    const i = state.tabs.indexOf(tab);
+    const inProject = state.project && isInside(tab.path, state.project.path);
+    showMenu(e.clientX, e.clientY, [
+      { label: 'Close', hint: 'Ctrl+W', action: () => closeTab(tab) },
+      { label: 'Close others', disabled: !others.length, action: () => closeTabs(others) },
+      { label: 'Close tabs to the right', disabled: i === state.tabs.length - 1, action: () => closeTabs(state.tabs.slice(i + 1)) },
+      { label: 'Close saved', disabled: !state.tabs.some((t) => !tabDirty(t)), action: () => closeTabs(state.tabs.filter((t) => !tabDirty(t))) },
+      { label: 'Close all', action: () => closeTabs([...state.tabs]) },
+      '-',
+      { label: 'Save', hint: 'Ctrl+S', disabled: !tabDirty(tab), action: () => save(tab) },
+      { label: 'Copy path', action: () => navigator.clipboard.writeText(tab.path).then(() => status('Path copied')) },
+      { label: 'Reveal in file tree', disabled: !inProject, action: () => revealInTree(tab.path) },
+    ]);
+  });
+
+  // Drag a tab to reorder.
+  let dragTab = null;
+  const clearDropMarks = () => tabbarEl.querySelectorAll('.drop-before, .drop-after').forEach((n) => n.classList.remove('drop-before', 'drop-after'));
+  tabbarEl.addEventListener('dragstart', (e) => {
+    const el = e.target.closest('.tab');
+    if (!el) return;
+    dragTab = el._tab;
+    el.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragTab.path);
+  });
+  tabbarEl.addEventListener('dragover', (e) => {
+    if (!dragTab) return;
+    const el = e.target.closest('.tab');
+    e.preventDefault();
+    clearDropMarks();
+    if (!el || el._tab === dragTab) return;
+    const r = el.getBoundingClientRect();
+    el.classList.add(e.clientX < r.left + r.width / 2 ? 'drop-before' : 'drop-after');
+  });
+  tabbarEl.addEventListener('drop', (e) => {
+    if (!dragTab) return;
+    e.preventDefault();
+    const el = e.target.closest('.tab');
+    if (el && el._tab !== dragTab) {
+      const after = el.classList.contains('drop-after');
+      state.tabs.splice(state.tabs.indexOf(dragTab), 1);
+      state.tabs.splice(state.tabs.indexOf(el._tab) + (after ? 1 : 0), 0, dragTab);
+      rememberOpenTabs();
+    }
+    renderTabs();
+  });
+  tabbarEl.addEventListener('dragend', () => {
+    dragTab = null;
+    clearDropMarks();
+    tabbarEl.querySelectorAll('.dragging').forEach((n) => n.classList.remove('dragging'));
+  });
+
+  function cycleTab(step) {
+    if (state.tabs.length < 2 || !state.file) return;
+    const i = state.tabs.indexOf(state.file);
+    activateTab(state.tabs[(i + step + state.tabs.length) % state.tabs.length]);
   }
 
   cm.on('changes', () => {
     updateTitle();
+    updateDirtyMarks();
     renderPreviewSoon();
+    renderOutlineSoon();
     autosave();
   });
-  cm.on('cursorActivity', updateCursor);
+  cm.on('cursorActivity', () => {
+    updateCursor();
+    highlightOutlineSoon();
+  });
   // ---------- preview ----------
   const previewEl = $('#preview');
   const previewPane = $('#panel-preview');
@@ -742,6 +1005,7 @@
       treeEl.innerHTML = '<div class="tree-empty">This project is empty.<br>Create a file to get started.</div>';
       return;
     }
+    const { dirtyFiles, dirtyDirs } = dirtySets();
     const frag = document.createDocumentFragment();
     const walk = (nodes, depth) => {
       for (const node of nodes) {
@@ -753,15 +1017,16 @@
         const open = node.isDir && state.expanded.has(node.path);
         if (open) row.classList.add('open');
         if (state.file && node.path === state.file.path) row.classList.add('active');
+        if (node.isDir ? dirtyDirs.has(node.path) : dirtyFiles.has(node.path)) row.classList.add(node.isDir ? 'has-dirty' : 'dirty');
         if (node.path === state.selected) row.classList.add('selected');
         row.innerHTML =
           `<span class="twisty">${node.isDir ? ICONS.chevron : ''}</span>` +
-          `<span class="ficon">${node.isDir ? ICONS.folder : MD_EXT.test(node.name) ? ICONS.md : JSON_EXT.test(node.name) ? ICONS.json : ICONS.file}</span>`;
+          `<span class="ficon">${node.isDir ? ICONS.folder : fileIcon(node.name)}</span>`;
         const label = document.createElement('span');
         label.className = 'fname';
         label.textContent = node.name;
         row.appendChild(label);
-        row.title = relToProject(node.path);
+        row.title = relToProject(node.path) + (row.classList.contains('dirty') ? ' (unsaved changes)' : '');
         frag.appendChild(row);
         if (open) walk(node.children, depth + 1);
       }
@@ -774,6 +1039,43 @@
       frag.appendChild(note);
     }
     treeEl.appendChild(frag);
+  }
+
+  /** Paths of open files with unsaved edits, and of the project folders that contain them. */
+  function dirtySets() {
+    const dirtyFiles = new Set(state.tabs.filter(tabDirty).map((t) => t.path));
+    const dirtyDirs = new Set();
+    if (state.project) {
+      for (const f of dirtyFiles) {
+        for (let d = dirname(f); isInside(d, state.project.path) && d !== state.project.path; d = dirname(d)) dirtyDirs.add(d);
+      }
+    }
+    return { dirtyFiles, dirtyDirs };
+  }
+
+  /** Updates unsaved-change marks on the rows already drawn, without rebuilding the tree. */
+  function markTreeDirty() {
+    const { dirtyFiles, dirtyDirs } = dirtySets();
+    for (const row of treeEl.querySelectorAll('.tree-row')) {
+      const p = row.dataset.path;
+      if (row.dataset.dir) row.classList.toggle('has-dirty', dirtyDirs.has(p));
+      else {
+        const d = dirtyFiles.has(p);
+        row.classList.toggle('dirty', d);
+        row.title = relToProject(p) + (d ? ' (unsaved changes)' : '');
+      }
+    }
+  }
+
+  function revealInTree(path) {
+    if (!state.project || !isInside(path, state.project.path)) return;
+    for (let d = dirname(path); isInside(d, state.project.path) && d !== state.project.path; d = dirname(d)) state.expanded.add(d);
+    state.selected = path;
+    if (!prefs.panels.tree) togglePanel('tree');
+    setSideView('files');
+    renderTree();
+    const row = treeEl.querySelector(`.tree-row[data-path="${CSS.escape(path)}"]`);
+    if (row) row.scrollIntoView({ block: 'nearest' });
   }
 
   const rowOf = (e) => e.target.closest('.tree-row');
@@ -877,11 +1179,24 @@
     if (!newName || newName === name) return;
     try {
       const dest = await invoke('rename_path', { path, newName });
-      if (state.file && isInside(state.file.path, path)) {
-        state.file.path = remapPath(state.file.path, path, dest);
-        $('#status-path').textContent = relToProject(state.file.path);
-        localStorage.setItem('parchment.lastFile.' + state.project.path, state.file.path);
+      for (const tab of state.tabs) {
+        if (!isInside(tab.path, path)) continue;
+        tab.path = remapPath(tab.path, path, dest);
+        tab.kind = kindOf(tab.path);
       }
+      if (state.file && state.file.docKind !== state.file.kind) {
+        // Renamed between .md and .json: switch highlighting and preview.
+        cm.setOption('mode', MODES[state.file.kind]);
+        cm.setOption('spellcheck', state.file.kind === 'markdown');
+        state.file.docKind = state.file.kind;
+        showPreviewKind(state.file.kind);
+        if (state.file.kind === 'json') jsonView.load(cm.getValue());
+        renderPreview(true);
+        renderOutline();
+      }
+      if (state.file) $('#status-path').textContent = relToProject(state.file.path);
+      rememberOpenTabs();
+      renderTabs();
       state.expanded = new Set([...state.expanded].map((p) => remapPath(p, path, dest)));
       state.selected = dest;
       updateTitle();
@@ -896,7 +1211,7 @@
     if (!ok) return;
     try {
       await invoke('delete_path', { path });
-      if (state.file && isInside(state.file.path, path)) closeFile();
+      state.tabs.filter((t) => isInside(t.path, path)).forEach(dropTab);
       state.selected = null;
       await refreshTree();
       status('Moved to trash');
@@ -904,6 +1219,193 @@
       fail(e);
     }
   }
+
+  // ---------- outline ----------
+  const outlineEl = $('#outline');
+  let outlineItems = [];
+
+  // Strips inline markdown so headings read as plain text.
+  const plainHeading = (t) =>
+    t
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/<[^>]+>/g, '')
+      .replace(/(\*\*|__|\*|_|~~|`)/g, '')
+      .trim();
+
+  /** ATX and setext headings of a markdown document, skipping fenced code, math blocks and front matter. */
+  function markdownHeadings(doc) {
+    const out = [];
+    let fence = null;
+    let math = false;
+    let prevPara = false;
+    const n = doc.lineCount();
+    for (let i = 0; i < n; i++) {
+      const line = doc.getLine(i);
+      if (i === 0 && /^---\s*$/.test(line)) {
+        // YAML front matter: skip to its closing line.
+        let j = 1;
+        while (j < n && !/^(---|\.\.\.)\s*$/.test(doc.getLine(j))) j++;
+        if (j < n) {
+          i = j;
+          continue;
+        }
+      }
+      const f = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (fence) {
+        if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !line.slice(f[0].length).trim()) fence = null;
+        continue;
+      }
+      if (f) {
+        fence = f[1];
+        prevPara = false;
+        continue;
+      }
+      if (/^\s*\$\$/.test(line)) {
+        const single = /^\s*\$\$.*\S.*\$\$\s*$/.test(line) && line.trim().length > 4;
+        if (!single) math = !math;
+        prevPara = false;
+        continue;
+      }
+      if (math) continue;
+      const atx = line.match(/^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/);
+      if (atx) {
+        out.push({ level: atx[1].length, text: plainHeading(atx[2] || ''), line: i });
+        prevPara = false;
+        continue;
+      }
+      const setext = line.match(/^ {0,3}(=+|-+)[ \t]*$/);
+      if (setext && prevPara) {
+        const prev = out.length && out[out.length - 1].line === i - 1 ? null : doc.getLine(i - 1);
+        if (prev !== null) out.push({ level: setext[1][0] === '=' ? 1 : 2, text: plainHeading(prev), line: i - 1 });
+        prevPara = false;
+        continue;
+      }
+      const blank = !line.trim();
+      // Setext underlines only follow plain paragraph lines (not lists, quotes, tables or indented code).
+      prevPara = !blank && !/^ {0,3}([-*+]\s|\d+[.)]\s|>|\|)/.test(line) && !/^( {4}|\t)/.test(line);
+    }
+    return out;
+  }
+
+  /** Top-level members of a JSON document (and the members of top-level objects). */
+  function jsonHeadings(text) {
+    let model;
+    try {
+      model = window.ParchmentJson.parse(text);
+    } catch (_) {
+      return null;
+    }
+    const out = [];
+    const add = (node, level) => {
+      if (node.t === 'object') {
+        for (const e of node.entries) {
+          out.push({ level, text: e.k === '' ? '""' : e.k, line: e.line != null ? e.line : e.v.line });
+          if (level < 2 && (e.v.t === 'object' || e.v.t === 'array')) add(e.v, level + 1);
+        }
+      } else if (node.t === 'array') {
+        node.items.forEach((item, i) => {
+          if (i < 200) out.push({ level, text: `[${i}]`, line: item.line });
+        });
+      }
+    };
+    add(model, 1);
+    return out;
+  }
+
+  function renderOutline() {
+    if (prefs.sideView !== 'outline') return;
+    outlineEl.innerHTML = '';
+    if (!state.file) {
+      outlineItems = [];
+      outlineEl.innerHTML = '<div class="tree-empty">Open a document to see its outline.</div>';
+      return;
+    }
+    const items = state.file.kind === 'json' ? jsonHeadings(cm.getValue()) : markdownHeadings(cm.getDoc());
+    if (items === null) {
+      outlineEl.innerHTML = '<div class="tree-empty">The JSON doesn’t parse; fix it to see its outline.</div>';
+      return;
+    }
+    outlineItems = items;
+    if (!items.length) {
+      outlineEl.innerHTML =
+        state.file.kind === 'json'
+          ? '<div class="tree-empty">This JSON has no keys.</div>'
+          : '<div class="tree-empty">No headings yet.<br>Lines starting with # appear here.</div>';
+      return;
+    }
+    const min = Math.min(...items.map((h) => h.level));
+    const frag = document.createDocumentFragment();
+    items.forEach((h, i) => {
+      const row = document.createElement('div');
+      row.className = `outline-row l${h.level - min + 1}`;
+      row.style.paddingLeft = 6 + (h.level - min) * 14 + 'px';
+      row.dataset.index = i;
+      row.title = `Line ${h.line + 1}`;
+      const lvl = document.createElement('span');
+      lvl.className = 'olevel';
+      lvl.textContent = state.file.kind === 'json' ? '' : 'H' + h.level;
+      const label = document.createElement('span');
+      label.className = 'otext';
+      label.textContent = h.text || '(empty heading)';
+      row.append(lvl, label);
+      frag.appendChild(row);
+    });
+    outlineEl.appendChild(frag);
+    highlightOutline();
+  }
+  const renderOutlineSoon = debounce(() => renderOutline(), 250);
+
+  /** Marks the section the cursor is in. */
+  function highlightOutline() {
+    if (prefs.sideView !== 'outline' || !state.file || !outlineItems.length) return;
+    const line = cm.getCursor().line;
+    let cur = -1;
+    for (let i = 0; i < outlineItems.length && outlineItems[i].line <= line; i++) cur = i;
+    outlineEl.querySelectorAll('.outline-row.current').forEach((r) => r.classList.remove('current'));
+    const row = cur >= 0 ? outlineEl.querySelector(`.outline-row[data-index="${cur}"]`) : null;
+    if (row) {
+      row.classList.add('current');
+      row.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  const highlightOutlineSoon = debounce(highlightOutline, 80);
+
+  outlineEl.addEventListener('click', (e) => {
+    const row = e.target.closest('.outline-row');
+    if (!row) return;
+    const h = outlineItems[+row.dataset.index];
+    if (!h) return;
+    if (prefs.panels.editor) {
+      cm.setCursor({ line: h.line, ch: 0 });
+      const y = cm.heightAtLine(h.line, 'local');
+      cm.scrollTo(null, Math.max(0, y - 8));
+      cm.focus();
+    } else if (state.file.kind === 'markdown') {
+      // Preview only: scroll it to the block that starts at or before the heading's line.
+      const blocks = Array.from(previewEl.querySelectorAll('[data-line]')).filter((el) => +el.dataset.line <= h.line);
+      const target = blocks.length ? blocks[blocks.length - 1] : null;
+      if (target) target.scrollIntoView({ block: 'start' });
+    }
+    outlineEl.querySelectorAll('.outline-row.current').forEach((r) => r.classList.remove('current'));
+    row.classList.add('current');
+  });
+
+  function setSideView(view) {
+    prefs.sideView = view === 'outline' ? 'outline' : 'files';
+    savePrefs();
+    const outline = prefs.sideView === 'outline';
+    document.querySelectorAll('.side-mode').forEach((b) => {
+      const on = b.dataset.view === prefs.sideView;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    treeEl.classList.toggle('hidden', outline);
+    outlineEl.classList.toggle('hidden', !outline);
+    $('#tree-actions').classList.toggle('hidden', outline);
+    $('#tree-title').textContent = outline ? 'Outline' : state.project ? state.project.name : 'Files';
+    if (outline) renderOutline();
+  }
+  document.querySelectorAll('.side-mode').forEach((b) => b.addEventListener('click', () => setSideView(b.dataset.view)));
 
   // ---------- projects ----------
   const README_RE = /^readme\.md$/i;
@@ -915,9 +1417,9 @@
     state.tree = [];
     state.treeLoaded = false;
     state.treeTruncated = false;
-    closeFile();
+    dropAllTabs();
     $('#project-name').textContent = info.name;
-    $('#tree-title').textContent = info.name;
+    if (prefs.sideView === 'files') $('#tree-title').textContent = info.name;
     renderTree();
     const [settings] = await Promise.all([invoke('get_project_settings').catch(() => null), refreshTree()]);
     if (!state.tree.some((n) => !n.isDir)) {
@@ -927,8 +1429,26 @@
     const startup = settings ? settings.startup : 'last';
     let toOpen = null;
     if (startup === 'last') {
+      // Reopen the tabs that were open last time, in order, and show the last edited one.
+      let paths = [];
+      try {
+        paths = JSON.parse(localStorage.getItem('parchment.tabs.' + info.path) || '[]');
+      } catch (_) {}
       const last = localStorage.getItem('parchment.lastFile.' + info.path);
-      if (last && isInside(last, info.path) && (await invoke('path_kind', { path: last })) === 'file') toOpen = last;
+      if (last && !paths.includes(last)) paths.push(last);
+      for (const p of paths.slice(0, 30)) {
+        if (!state.project || state.project.path !== info.path) return;
+        if (typeof p !== 'string' || !isInside(p, info.path) || tabFor(p)) continue;
+        if ((await invoke('path_kind', { path: p })) !== 'file') continue;
+        try {
+          const tab = await loadTab(p);
+          // loadTab inserts after the active tab; keep the saved order instead.
+          state.tabs.splice(state.tabs.indexOf(tab), 1);
+          state.tabs.push(tab);
+        } catch (_) {}
+      }
+      toOpen = tabFor(last) ? last : state.tabs.length ? state.tabs[0].path : null;
+      renderTabs();
     } else if (startup === 'readme') {
       const readme = state.tree.find((n) => !n.isDir && README_RE.test(n.name));
       if (readme) toOpen = readme.path;
@@ -937,7 +1457,7 @@
   }
 
   async function openProject(path) {
-    if (!(await settleCurrent())) return;
+    if (!(await settleAll())) return;
     try {
       await activateProject(await invoke('open_project', { path }));
     } catch (e) {
@@ -965,7 +1485,7 @@
       fail('Choose a folder for the project');
       return;
     }
-    if (!(await settleCurrent())) return;
+    if (!(await settleAll())) return;
     try {
       await activateProject(await invoke('init_project', { path: res.path, createReadme: res.readme }));
     } catch (e) {
@@ -1018,13 +1538,13 @@
   }
 
   async function closeProject() {
-    if (!(await settleCurrent())) return;
+    if (!(await settleAll())) return;
     await invoke('close_project');
     state.project = null;
     state.tree = [];
-    closeFile();
+    dropAllTabs();
     $('#project-name').textContent = 'No project';
-    $('#tree-title').textContent = 'Files';
+    if (prefs.sideView === 'files') $('#tree-title').textContent = 'Files';
     renderTree();
   }
 
@@ -1091,18 +1611,18 @@
   // Folders open as projects, files as documents (from drag & drop or the command line).
   async function openPaths(paths) {
     if (!paths || !paths.length) return;
-    const first = paths[0];
-    const kind = await invoke('path_kind', { path: first });
-    if (kind === 'dir') await openProject(first);
-    else if (kind === 'file') await openAnyFile(first);
-    if (paths.length > 1) status(`Opened ${basename(first)}; only one document can be open at a time`);
+    const kinds = await Promise.all(paths.map((p) => invoke('path_kind', { path: p })));
+    // A folder becomes the project first, then every file opens in its own tab.
+    const dir = paths.find((_, i) => kinds[i] === 'dir');
+    if (dir) await openProject(dir);
+    for (const [i, p] of paths.entries()) if (kinds[i] === 'file') await openAnyFile(p);
   }
 
   TAURI.event.listen('open-paths', (event) => openPaths(event.payload));
 
-  async function reloadFromDisk() {
-    const path = state.file.path;
-    if (isDirty()) {
+  async function reloadFromDisk(tab) {
+    const path = tab.path;
+    if (tabDirty(tab)) {
       status(`${basename(path)} changed on disk; your unsaved edits are kept`);
       return;
     }
@@ -1110,23 +1630,27 @@
     try {
       content = await invoke('read_file', { path });
     } catch (_) {
-      status(`${basename(path)} was moved or deleted on disk`, true);
+      if (tab === state.file) status(`${basename(path)} was moved or deleted on disk`, true);
       return;
     }
-    if (!state.file || state.file.path !== path || isDirty() || content === cm.getValue()) return;
-    const cursor = cm.getCursor();
-    const scroll = cm.getScrollInfo();
-    cm.setValue(content);
-    state.cleanGen = cm.changeGeneration(true);
-    cm.setCursor(cursor);
-    cm.scrollTo(scroll.left, scroll.top);
-    updateTitle();
+    if (!state.tabs.includes(tab) || tab.path !== path || tabDirty(tab) || content === tab.doc.getValue()) return;
+    const active = tab === state.file;
+    const cursor = tab.doc.getCursor();
+    const scroll = active ? cm.getScrollInfo() : null;
+    tab.doc.setValue(content);
+    tab.cleanGen = tab.doc.changeGeneration(true);
+    tab.doc.setCursor(cursor);
+    if (active) {
+      cm.scrollTo(scroll.left, scroll.top);
+      updateTitle();
+    }
+    updateDirtyMarks();
     status(`Reloaded ${basename(path)} (changed on disk)`);
   }
 
   TAURI.event.listen('fs-changed', (event) => {
     refreshTreeSoon();
-    if (state.file && event.payload.includes(state.file.path)) reloadFromDisk();
+    for (const tab of state.tabs) if (event.payload.includes(tab.path)) reloadFromDisk(tab);
   });
 
   function shortPath(p) {
@@ -1136,7 +1660,7 @@
   async function renderWelcome() {
     const host = $('#welcome-recent');
     $('#welcome-hint').textContent = state.project
-      ? 'Pick a file from the tree, create one with Ctrl+N, or drop a file here.'
+      ? 'Pick a file from the tree, create one with Ctrl+N, or drop files here.'
       : 'Ctrl+O opens a folder · Ctrl+Shift+N creates a project · or drop a file or folder here';
     host.innerHTML = '';
     if (state.project) return;
@@ -1177,6 +1701,7 @@
     }
     $('#split-tree').classList.toggle('hidden', !(v.tree && (v.editor || v.preview)));
     $('#split-main').classList.toggle('hidden', !(v.editor && v.preview));
+    $('#doc-area').classList.toggle('collapsed', !(v.editor || v.preview));
     panelEls.tree.style.flex = v.editor || v.preview ? `0 0 ${prefs.treeWidth}px` : '1 1 0';
     panelEls.editor.style.flex = `${v.preview ? prefs.split : 1} 1 0`;
     panelEls.preview.style.flex = `${v.editor ? 1 - prefs.split : 1} 1 0`;
@@ -1284,7 +1809,11 @@
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
       const handlers = {
-        s: () => save(),
+        s: () => (e.shiftKey ? saveAll() : save()),
+        w: () => closeTab(state.file),
+        tab: () => cycleTab(e.shiftKey ? -1 : 1),
+        pagedown: () => cycleTab(1),
+        pageup: () => cycleTab(-1),
         o: () => (e.shiftKey ? openFileDialog() : openProjectDialog()),
         n: () => (e.shiftKey ? newProjectDialog() : newEntry(null, false)),
         1: () => togglePanel('tree'),
@@ -1294,7 +1823,7 @@
       if (e.code && /^Digit[123]$/.test(e.code)) {
         e.preventDefault();
         handlers[e.code.slice(5)]();
-      } else if (handlers[k] && !(k === 's' && e.shiftKey)) {
+      } else if (handlers[k]) {
         e.preventDefault();
         handlers[k]();
       }
@@ -1309,8 +1838,8 @@
   }, 150));
 
   appWindow.onCloseRequested(async (event) => {
-    if (!isDirty()) return;
-    if (await save()) return;
+    if (!anyDirty()) return;
+    if (await saveAll()) return;
     event.preventDefault();
     if (await confirm('Quit without saving?', 'Your latest changes could not be saved.', 'Quit', true)) {
       appWindow.destroy();
@@ -1320,6 +1849,7 @@
   // ---------- boot ----------
   applyTheme();
   applyPanels();
+  setSideView(prefs.sideView);
   renderTree();
   closeFile();
   (async () => {
@@ -1330,5 +1860,5 @@
     await openPaths(launch);
   })();
 
-  window.Parchment = { state, openProject, openFile, togglePanel, prefs };
+  window.Parchment = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs };
 })();
