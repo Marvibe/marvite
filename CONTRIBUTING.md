@@ -61,6 +61,7 @@ run on systems with glibc 2.39 or newer.
 ## Making a release
 
 1. Set the new version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, and run `cargo check` to update `Cargo.lock`.
+   Change it in the README badge too: `docs/images/badges/release.svg`.
 2. Add a section for it at the top of `CHANGELOG.md`. It becomes the text of the release page.
 3. Commit, then push a tag with the same version: `git tag v0.1.0 && git push origin v0.1.0`.
 4. GitHub runs the tests, builds both packages and puts them on a **draft** release. Try them, then publish the draft.

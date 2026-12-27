@@ -1,6 +1,6 @@
 # Pushing a tag like v0.1.0 tests and builds that version and puts the packages on a draft release.
 # Nothing is public until someone publishes the draft.
-name: Release
+name: Build
 
 on:
   push:

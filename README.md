@@ -1,11 +1,11 @@
 # Marvite
 
-![Status: alpha](https://img.shields.io/badge/status-alpha-orange)
-[![Latest release](https://img.shields.io/github/v/release/Marvibe/marvite?include_prereleases&label=release)](https://github.com/Marvibe/marvite/releases)
-[![Tests](https://img.shields.io/github/actions/workflow/status/Marvibe/marvite/test.yml?branch=master&label=tests)](https://github.com/Marvibe/marvite/actions/workflows/test.yml)
-[![Build](https://img.shields.io/github/actions/workflow/status/Marvibe/marvite/release.yml?label=build)](https://github.com/Marvibe/marvite/actions/workflows/release.yml)
-[![License: GPL-3.0 or later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
-[![Buy me a coffee](https://img.shields.io/badge/buy_me_a_coffee-support-ffdd00?logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/marvite)
+![Status: alpha](docs/images/badges/status.svg)
+[![Latest release](docs/images/badges/release.svg)](https://github.com/Marvibe/marvite/releases/latest)
+[![Tests](https://github.com/Marvibe/marvite/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/Marvibe/marvite/actions/workflows/test.yml)
+[![Build](https://github.com/Marvibe/marvite/actions/workflows/release.yml/badge.svg)](https://github.com/Marvibe/marvite/actions/workflows/release.yml)
+[![License: GPL-3.0 or later](docs/images/badges/license.svg)](LICENSE)
+[![Buy me a coffee](docs/images/badges/coffee.svg)](https://buymeacoffee.com/marvite)
 
 A free desktop editor for Linux that puts your files, your text and a live preview side by side. Write markdown with
 diagrams and math, edit JSON as a tree or a table, and open the code files that live next to them.
