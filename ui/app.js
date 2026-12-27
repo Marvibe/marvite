@@ -4,7 +4,7 @@
   const TAURI = window.__TAURI__;
   const invoke = TAURI.core.invoke;
   const appWindow = TAURI.window.getCurrentWindow();
-  const R = window.ParchmentRender;
+  const R = window.MarviteRender;
   const $ = (sel) => document.querySelector(sel);
 
   const PANELS = ['tree', 'editor', 'preview'];
@@ -16,7 +16,15 @@
     markdown: { name: 'gfm', highlightFormatting: true, fencedCodeBlockHighlighting: true },
     json: { name: 'javascript', json: true },
   };
-  const PREFS_KEY = 'parchment.prefs';
+  const PREFS_KEY = 'marvite.prefs';
+
+  // The app was called Parchment before; carry its saved state over once.
+  const OLD_PREFIX = 'parchment.';
+  for (const key of Object.keys(localStorage).filter((k) => k.startsWith(OLD_PREFIX))) {
+    const renamed = 'marvite.' + key.slice(OLD_PREFIX.length);
+    if (localStorage.getItem(renamed) === null) localStorage.setItem(renamed, localStorage.getItem(key));
+    localStorage.removeItem(key);
+  }
 
   const defaults = {
     panels: { tree: true, editor: true, preview: true },
@@ -277,7 +285,7 @@
     const parts = [];
     if (state.file) parts.push(basename(state.file.path) + (dirty ? ' •' : ''));
     if (state.project) parts.push(state.project.name);
-    parts.push('Parchment');
+    parts.push('Marvite');
     appWindow.setTitle(parts.join(' — ')).catch(() => {});
   }
 
@@ -343,9 +351,9 @@
   function rememberOpenTabs() {
     if (!state.project) return;
     const inside = state.tabs.filter((t) => isInside(t.path, state.project.path)).map((t) => t.path);
-    localStorage.setItem('parchment.tabs.' + state.project.path, JSON.stringify(inside));
+    localStorage.setItem('marvite.tabs.' + state.project.path, JSON.stringify(inside));
     if (state.file && isInside(state.file.path, state.project.path)) {
-      localStorage.setItem('parchment.lastFile.' + state.project.path, state.file.path);
+      localStorage.setItem('marvite.lastFile.' + state.project.path, state.file.path);
     }
   }
 
@@ -670,7 +678,7 @@
     }, 1200);
   }
 
-  const jsonView = window.ParchmentJson.create(jsonHost, {
+  const jsonView = window.MarviteJson.create(jsonHost, {
     mode: prefs.jsonMode,
     onModeChange: (mode) => {
       prefs.jsonMode = mode;
@@ -686,7 +694,7 @@
   let renderSeq = 0;
   let lineAnchors = [];
   let lastRenderMs = 0;
-  const debugTimings = localStorage.getItem('parchment.debug') === '1';
+  const debugTimings = localStorage.getItem('marvite.debug') === '1';
 
   // Large documents get a longer pause before re-rendering, scaled by how long the last render took.
   const renderPreviewSoon = debounce(
@@ -1291,7 +1299,7 @@
   function jsonHeadings(text) {
     let model;
     try {
-      model = window.ParchmentJson.parse(text);
+      model = window.MarviteJson.parse(text);
     } catch (_) {
       return null;
     }
@@ -1432,9 +1440,9 @@
       // Reopen the tabs that were open last time, in order, and show the last edited one.
       let paths = [];
       try {
-        paths = JSON.parse(localStorage.getItem('parchment.tabs.' + info.path) || '[]');
+        paths = JSON.parse(localStorage.getItem('marvite.tabs.' + info.path) || '[]');
       } catch (_) {}
-      const last = localStorage.getItem('parchment.lastFile.' + info.path);
+      const last = localStorage.getItem('marvite.lastFile.' + info.path);
       if (last && !paths.includes(last)) paths.push(last);
       for (const p of paths.slice(0, 30)) {
         if (!state.project || state.project.path !== info.path) return;
@@ -1504,7 +1512,7 @@
     }
     const res = await openModal({
       title: 'Project settings',
-      text: `Saved in ${state.project.name}/.parchment/settings.json`,
+      text: `Saved in ${state.project.name}/.marvite/settings.json`,
       fields: [
         {
           id: 'startup',
@@ -1860,5 +1868,5 @@
     await openPaths(launch);
   })();
 
-  window.Parchment = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs };
+  window.Marvite = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs };
 })();

@@ -1,4 +1,4 @@
-# Parchment
+# Marvite
 
 A clean desktop markdown and JSON editor in the spirit of MarkText: a project file tree, a source editor and a
 live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend, system webview).
@@ -13,7 +13,7 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
   README.md only if you tick the box. Switch via the project menu (top left) or the recent list.
   The last project reopens on start.
 - **Project settings** (gear in the tree header, or the project menu), saved in
-  `<project>/.parchment/settings.json`: what opens with the project (last edited file, README.md, or
+  `<project>/.marvite/settings.json`: what opens with the project (last edited file, README.md, or
   nothing), a tree with only markdown and JSON files, and folders to skip (default `node_modules`, `target`, `__pycache__`).
 - **Tabs**: every opened file gets a tab above the editor and preview. Close it with the × button,
   middle-click or `Ctrl+W`; switch with `Ctrl+Tab` / `Ctrl+Shift+Tab` (or `Ctrl+PageDown` / `PageUp`);
@@ -75,7 +75,7 @@ cargo run --release          # optimized
 ```
 
 Without sudo, `scripts/fetch-dev-libs.sh` downloads the dev packages into
-`~/.local/share/parchment-sysroot` (no system changes), and `scripts/run.sh` uses it automatically:
+`~/.local/share/marvite-sysroot` (no system changes), and `scripts/run.sh` uses it automatically:
 
 ```bash
 scripts/fetch-dev-libs.sh    # once
@@ -87,7 +87,7 @@ Tests for the filesystem layer: `cargo test`.
 ### AppImage
 
 ```bash
-scripts/build-appimage.sh                # → target/release/bundle/appimage/Parchment_<version>_amd64.AppImage
+scripts/build-appimage.sh                # → target/release/bundle/appimage/Marvite_<version>_amd64.AppImage
 scripts/build-appimage.sh --smoke-test   # also launches it for 8 seconds to check it starts
 ```
 
@@ -100,21 +100,28 @@ WebKitGTK and runs on similar or newer distros. Running an AppImage needs FUSE (
 ### Troubleshooting
 
 - **Freezes or blank preview on NVIDIA**: WebKitGTK's DMA-BUF renderer misbehaves with the proprietary
-  NVIDIA driver, so Parchment sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` when it detects that driver.
-  If the preview still stalls, try `WEBKIT_DISABLE_COMPOSITING_MODE=1 parchment`. Setting
+  NVIDIA driver, so Marvite sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` when it detects that driver.
+  If the preview still stalls, try `WEBKIT_DISABLE_COMPOSITING_MODE=1 marvite`. Setting
   `WEBKIT_DISABLE_DMABUF_RENDERER=0` turns the automatic workaround off.
 - **Render timings**: in a debug build (`scripts/run.sh`), right-click → Inspect Element, run
-  `localStorage.setItem('parchment.debug', '1')` in the console and restart to show preview and
+  `localStorage.setItem('marvite.debug', '1')` in the console and restart to show preview and
   diagram render times in the status bar.
+
+## Upgrading from Parchment
+
+Marvite was called Parchment before. On its first start it copies Parchment's recent projects, theme,
+layout and open tabs, and leaves the originals in place. When a project opens, its `.parchment` folder is renamed to
+`.marvite`; if both exist, `.marvite` is used and `.parchment` is left alone.
 
 ## Layout
 
 ```
 src-tauri/          Rust backend (Tauri app)
   src/main.rs       commands exposed to the UI, project state, recent projects
+  src/migrate.rs    moves data saved under the old name, Parchment
   src/fsops.rs      file/project operations, confined to the open project folder (+ tests)
   icons/            app icon: icon.svg is the editable source. The PNGs listed in tauri.conf.json
-                    (16–512 px) go to usr/share/icons/hicolor/<size>/apps/parchment.png in the
+                    (16–512 px) go to usr/share/icons/hicolor/<size>/apps/marvite.png in the
                     AppImage and icon.svg to hicolor/scalable; icon.png is also the window icon.
                     After changing the SVG, re-export every listed size.
 ui/                 frontend, served as-is (no Node/npm build step)

@@ -1,4 +1,4 @@
-# Parchment MVP plan
+# Marvite MVP plan
 
 ## Stack
 

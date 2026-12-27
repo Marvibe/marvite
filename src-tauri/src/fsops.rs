@@ -3,12 +3,14 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::migrate;
+
 const MAX_RECENT: usize = 12;
 const MAX_DEPTH: usize = 16;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000;
 const DEFAULT_EXCLUDES: &[&str] = &["node_modules", "target", "__pycache__"];
-/// Extensions Parchment edits; the "documents only" tree filter keeps these.
+/// Extensions Marvite edits; the "documents only" tree filter keeps these.
 pub const DOC_EXTS: &[&str] = &["md", "markdown", "mdown", "mkd", "mdx", "json"];
 
 #[derive(Serialize, Clone, Debug)]
@@ -108,7 +110,7 @@ pub enum Startup {
     None,
 }
 
-/// Per-project settings, stored in `<project>/.parchment/settings.json`.
+/// Per-project settings, stored in `<project>/.marvite/settings.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectSettings {
@@ -131,11 +133,13 @@ impl Default for ProjectSettings {
 }
 
 fn settings_file(root: &Path) -> PathBuf {
-    root.join(".parchment").join("settings.json")
+    root.join(migrate::SETTINGS_DIR).join("settings.json")
 }
 
 pub fn load_settings(root: &Path) -> ProjectSettings {
     fs::read_to_string(settings_file(root))
+        // Still under the old name when the folder couldn't be renamed (a read-only project).
+        .or_else(|_| fs::read_to_string(root.join(migrate::OLD_SETTINGS_DIR).join("settings.json")))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
@@ -236,7 +240,7 @@ pub fn read_text(p: &Path) -> Result<String, String> {
 pub fn write_atomic(target: &Path, content: &str) -> Result<(), String> {
     let parent = target.parent().ok_or("Invalid path")?;
     let tmp = parent.join(format!(
-        ".{}.parchment-tmp",
+        ".{}.marvite-tmp",
         target.file_name().unwrap_or_default().to_string_lossy()
     ));
     let write = || -> std::io::Result<()> {
@@ -433,7 +437,7 @@ mod tests {
         let s = ProjectSettings { startup: Startup::Readme, markdown_only: true, exclude: vec![] };
         save_settings(&root, &s).unwrap();
         assert_eq!(load_settings(&root), s);
-        fs::write(root.join(".parchment/settings.json"), r#"{"startup":"none"}"#).unwrap();
+        fs::write(root.join(".marvite/settings.json"), r#"{"startup":"none"}"#).unwrap();
         let partial = load_settings(&root);
         assert_eq!(partial.startup, Startup::None);
         assert_eq!(partial.exclude, ProjectSettings::default().exclude);

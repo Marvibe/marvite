@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fsops;
+mod migrate;
 
 use fsops::{ProjectInfo, ProjectSettings, TreeListing};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -19,7 +20,7 @@ struct AppState {
     /// Files opened from outside the project (drag & drop, "Open file…").
     external: Mutex<HashSet<PathBuf>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
-    /// Files and folders Parchment was started with, until the UI takes them.
+    /// Files and folders Marvite was started with, until the UI takes them.
     launch: Mutex<Vec<String>>,
 }
 
@@ -103,6 +104,7 @@ fn restart_watcher(app: &AppHandle, root: PathBuf) {
 }
 
 fn activate(app: &AppHandle, state: &AppState, root: PathBuf) -> CmdResult<ProjectInfo> {
+    migrate::project_dir(&root);
     let _ = app.asset_protocol_scope().allow_directory(&root, true);
     let file = recent_file(app)?;
     let mut recent = fsops::load_recent(&file);
@@ -265,13 +267,16 @@ fn take_launch_paths(state: State<AppState>) -> Vec<String> {
 fn main() {
     #[cfg(target_os = "linux")]
     apply_webkit_workarounds();
+    let context = tauri::generate_context!();
+    // Before Tauri creates the window: the web view opens its storage right away.
+    migrate::app_data(&context.config().identifier);
     let cwd = std::env::current_dir().unwrap_or_default();
     let state = AppState {
         launch: Mutex::new(fsops::launch_paths(std::env::args().skip(1), &cwd)),
         ..Default::default()
     };
     tauri::Builder::default()
-        // Opening a file while Parchment runs hands it to the running window instead.
+        // Opening a file while Marvite runs hands it to the running window instead.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let paths = fsops::launch_paths(argv.into_iter().skip(1), Path::new(&cwd));
             if let Some(window) = app.get_webview_window("main") {
@@ -304,6 +309,6 @@ fn main() {
             rename_path,
             delete_path,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Parchment");
+        .run(context)
+        .expect("error while running Marvite");
 }

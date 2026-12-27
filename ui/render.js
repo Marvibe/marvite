@@ -1,4 +1,4 @@
-/* Markdown -> HTML rendering for the preview panel. Exposes window.ParchmentRender. */
+/* Markdown -> HTML rendering for the preview panel. Exposes window.MarviteRender. */
 (function () {
   'use strict';
 
@@ -251,5 +251,5 @@
     return { html, mermaid: env.mermaid };
   }
 
-  window.ParchmentRender = { toHtml, renderMermaid, showStaleMermaid, setTheme, escapeHtml };
+  window.MarviteRender = { toHtml, renderMermaid, showStaleMermaid, setTheme, escapeHtml };
 })();

@@ -1165,5 +1165,5 @@
     return { load, update, setMode };
   }
 
-  window.ParchmentJson = { create, parse, serialize, detectFormat };
+  window.MarviteJson = { create, parse, serialize, detectFormat };
 })();

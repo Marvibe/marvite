@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Parchment in release mode and packages it as an AppImage.
+# Builds Marvite in release mode and packages it as an AppImage.
 #
 # Needs no sudo: if the WebKitGTK/GTK dev packages are missing it builds a user-local sysroot
 # (scripts/fetch-dev-libs.sh), and installs the Tauri CLI with `cargo install` if needed.
@@ -29,7 +29,11 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 command -v cargo >/dev/null || die "cargo not found; install Rust from https://rustup.rs"
 command -v pkg-config >/dev/null || die "pkg-config not found"
 
-SYSROOT="${PARCHMENT_SYSROOT:-$HOME/.local/share/parchment-sysroot}"
+SYSROOT="${MARVITE_SYSROOT:-$HOME/.local/share/marvite-sysroot}"
+# Reuse a sysroot fetched under the app's old name.
+if [ ! -d "$SYSROOT" ] && [ -d "$HOME/.local/share/parchment-sysroot" ]; then
+  SYSROOT="$HOME/.local/share/parchment-sysroot"
+fi
 if PKG_CONFIG_PATH= pkg-config --exists webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0 gtk+-3.0 2>/dev/null; then
   log "Using system WebKitGTK development packages"
 else

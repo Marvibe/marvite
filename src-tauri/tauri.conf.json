@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Parchment",
+  "productName": "Marvite",
   "version": "0.1.0",
-  "identifier": "dev.parchment.editor",
+  "identifier": "dev.marvite.editor",
   "build": {
     "frontendDist": "../ui"
   },
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Parchment",
+        "title": "Marvite",
         "width": 1440,
         "height": 900,
         "minWidth": 640,
@@ -56,7 +56,7 @@
     "linux": {
       "appimage": {
         "files": {
-          "/usr/share/icons/hicolor/scalable/apps/parchment.svg": "icons/icon.svg"
+          "/usr/share/icons/hicolor/scalable/apps/marvite.svg": "icons/icon.svg"
         }
       }
     }

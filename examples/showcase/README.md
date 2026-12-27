@@ -1,4 +1,4 @@
-# Parchment showcase
+# Marvite showcase
 
 Open this folder as a project (**Ctrl+O**) to see what the preview can render.
 See also [the diagrams page](diagrams.md) and [math notes](notes/math.md).
@@ -29,7 +29,7 @@ and auto-linked URLs like https://github.com/marktext/marktext.
 
 ```rust
 fn main() {
-    let greeting = "Hello, Parchment!";
+    let greeting = "Hello, Marvite!";
     println!("{greeting}");
 }
 ```

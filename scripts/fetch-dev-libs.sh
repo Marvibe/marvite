@@ -4,7 +4,7 @@
 # The runtime libraries must already be installed (they are on a stock Ubuntu desktop).
 set -euo pipefail
 
-SYSROOT="${PARCHMENT_SYSROOT:-$HOME/.local/share/parchment-sysroot}"
+SYSROOT="${MARVITE_SYSROOT:-$HOME/.local/share/marvite-sysroot}"
 LIBDIR="$SYSROOT/usr/lib/x86_64-linux-gnu"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
