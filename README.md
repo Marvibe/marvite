@@ -1,7 +1,7 @@
 # Marvite
 
-A clean desktop markdown and JSON editor in the spirit of MarkText: a project file tree, a source editor and a
-live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend, system webview).
+A clean desktop editor for markdown, JSON and everyday code, in the spirit of MarkText: a project file tree, a
+source editor and a live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend, system webview).
 
 ## Features
 
@@ -14,7 +14,16 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
   The last project reopens on start.
 - **Project settings** (gear in the tree header, or the project menu), saved in
   `<project>/.marvite/settings.json`: what opens with the project (last edited file, README.md, or
-  nothing), a tree with only markdown and JSON files, and folders to skip (default `node_modules`, `target`, `__pycache__`).
+  nothing), a tree with only markdown and JSON files, line endings, and excluded folders (default `.git`,
+  `node_modules`, `target`, `__pycache__`).
+- **Search in all files** (`Ctrl+Shift+F`, or the magnifier at the top of the left panel): match case, whole word,
+  regular expression, one file type or all. Every text file in the project is searched, hidden ones and unsaved
+  edits included; only binary files and excluded folders are skipped. Results are grouped by file and refresh as
+  files change. Right-click a folder in the tree to exclude it or include it again. At most 200 matches per file
+  and 2,000 in all are shown.
+- **Go to file** (`Ctrl+P`): type a few letters of a name or path.
+- **Find and replace in the open file** (`Ctrl+F`, `Ctrl+H`): count of matches, match case, whole word, regular
+  expression with `$1` groups. `F3` / `Shift+F3` (or `Ctrl+G`) jump between matches.
 - **Tabs**: every opened file gets a tab above the editor and preview. Close it with the × button,
   middle-click or `Ctrl+W`; switch with `Ctrl+Tab` / `Ctrl+Shift+Tab` (or `Ctrl+PageDown` / `PageUp`);
   drag to reorder; right-click for close others / to the right / saved / all. Unsaved edits stay in
@@ -22,8 +31,8 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
   when the project reopens (with the "last edited file" startup setting).
 - **Unsaved changes** are shown in orange: the file icon in its tab and in the tree (and the folders
   above it), with a dot in place of the tab's close button. `Ctrl+Shift+S` saves all tabs.
-- **Files / Outline**: the switch at the top of the left panel flips between the file tree and an
-  outline of the current document (markdown headings, or the top-level keys of a JSON file). Click
+- **Files / Outline / Search**: the switch at the top of the left panel flips between the file tree, an
+  outline of the current document (markdown headings, or the top-level keys of a JSON file) and search. Click
   a heading to jump to it; the section under the cursor is highlighted.
 - **File tree**: scanned in the background when a project opens and kept in sync with the disk, so
   files created, renamed or deleted elsewhere show up automatically. An open file that changes on disk
@@ -33,8 +42,20 @@ live preview side by side. Built with [Tauri 2](https://tauri.app) (Rust backend
 - **Drag & drop**: drop files onto the window to open them in tabs (files outside the project open as standalone
   documents without changing the project), or drop a folder to open it as a project. `Ctrl+Shift+O`
   opens a file through a dialog.
-- **Editor**: CodeMirror with GFM highlighting, list continuation, search (`Ctrl+F`), `Ctrl+S` to save,
+- **Editor**: CodeMirror with GFM highlighting, list continuation, `Ctrl+S` to save,
   optional autosave; unsaved edits in every tab are saved when you close the window.
+- **Code and text files**: XML, PHP, JavaScript, JSX, TypeScript, HTML, CSS, YAML, Python, shell, Rust, C and its
+  relatives, plain text and more open with highlighting, line numbers and the indentation the file already uses.
+  Any other text file opens as plain text. Files without a preview give the editor the whole width.
+- **Prettify** (status bar, or `Alt+Shift+F`) tidies the layout of JSON, XML, HTML, PHP, JavaScript, TypeScript,
+  CSS and YAML files. Files are shown as they are until you ask for it, and one undo takes it back.
+- **HTML preview** shows the page with its local styles, images and links. Scripts never run; a yellow strip says so when
+  the page has any.
+- **Encodings and line endings** are detected per file and kept when saving, so an old Windows-1252 PHP file stays
+  one. The status bar shows both: click the encoding to convert the file to UTF-8 or to read it differently. Line
+  endings can be set for the whole project in Project settings.
+- **Crash recovery**: unsaved edits are copied to Marvite's own data folder while you type. After a crash the next start
+  offers to restore them.
 - **Preview**: GitHub-flavoured markdown with tables, task lists (click to toggle in the source),
   syntax-highlighted code, **Mermaid** diagrams (flowchart, sequence, class, gantt, pie, …),
   **KaTeX** math (`$inline$`, `$$block$$`, or ```` ```math ```` fences), local images, heading anchors,
@@ -82,7 +103,9 @@ scripts/fetch-dev-libs.sh    # once
 scripts/run.sh               # or: scripts/run.sh --release
 ```
 
-Tests for the filesystem layer: `cargo test`.
+Tests: `cargo test` covers the backend. `scripts/test-ui.sh` drives a real window on an invisible display and needs
+`sudo apt install webkit2gtk-driver xvfb`; no Node or Python packages. The tests use a temporary home folder, so
+your projects and settings are not touched.
 
 ### AppImage
 
@@ -120,17 +143,27 @@ src-tauri/          Rust backend (Tauri app)
   src/main.rs       commands exposed to the UI, project state, recent projects
   src/migrate.rs    moves data saved under the old name, Parchment
   src/fsops.rs      file/project operations, confined to the open project folder (+ tests)
+  src/text.rs       encodings and line endings
+  src/search.rs     search in all files, file list
+  src/drafts.rs     copies of unsaved edits for crash recovery
   icons/            app icon: icon.svg is the editable source. The PNGs listed in tauri.conf.json
                     (16–512 px) go to usr/share/icons/hicolor/<size>/apps/marvite.png in the
                     AppImage and icon.svg to hicolor/scalable; icon.png is also the window icon.
                     After changing the SVG, re-export every listed size.
 ui/                 frontend, served as-is (no Node/npm build step)
   app.js            panels, tree, editor, projects, shortcuts
+  formats.js        table of file formats: extensions, highlighting, preview, prettifier.
+                    To support another format, add a row here.
+  find.js           find and replace bar
+  search.js         search view and Go to file
+  html-view.js      HTML preview with scripts off
   render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering
   json-view.js      JSON parser/serializer that preserves formatting, and the Tree/Grid editor
   vendor/           pinned third-party libraries
 examples/showcase/  sample project
+tests/ui/           UI tests (Python standard library + WebKitWebDriver)
 ```
 
 Vendored libraries: CodeMirror 5.65, markdown-it 15, markdown-it-task-lists 2, DOMPurify 3,
-highlight.js 11, KaTeX 0.19, Mermaid 11.17.
+highlight.js 11, KaTeX 0.19, Mermaid 11.17, Prettier 3.10 with its PHP 0.26 and XML 3.4 plugins (licenses in
+`ui/vendor/prettier/`).

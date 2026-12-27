@@ -5,17 +5,10 @@
   const invoke = TAURI.core.invoke;
   const appWindow = TAURI.window.getCurrentWindow();
   const R = window.MarviteRender;
+  const F = window.MarviteFormats;
   const $ = (sel) => document.querySelector(sel);
 
   const PANELS = ['tree', 'editor', 'preview'];
-  const MD_EXT = /\.(md|markdown|mdown|mkd|mdx)$/i;
-  const JSON_EXT = /\.json$/i;
-  const DOC_EXT = /\.(md|markdown|mdown|mkd|mdx|json)$/i;
-  const kindOf = (path) => (JSON_EXT.test(path) ? 'json' : 'markdown');
-  const MODES = {
-    markdown: { name: 'gfm', highlightFormatting: true, fencedCodeBlockHighlighting: true },
-    json: { name: 'javascript', json: true },
-  };
   const PREFS_KEY = 'marvite.prefs';
 
   // The app was called Parchment before; carry its saved state over once.
@@ -51,7 +44,9 @@
     tree: [],
     expanded: new Set(),
     selected: null,
-    // Open documents, in tab order: { path, kind, doc (CodeMirror.Doc), cleanGen, docKind, wasDirty }.
+    // The open project's settings (see ProjectSettings in fsops.rs).
+    settings: null,
+    // Open documents, in tab order; see newTab().
     tabs: [],
     // The active tab, or null when nothing is open.
     file: null,
@@ -77,8 +72,9 @@
     }
     return (sep === '/' ? '/' : '') + out.join(sep);
   }
+  const inProject = (p) => !!state.project && isInside(p, state.project.path);
   const relToProject = (p) =>
-    state.project && isInside(p, state.project.path) ? p.slice(state.project.path.length + 1) : p;
+    inProject(p) ? p.slice(state.project.path.length + 1) : p;
 
   // ---------- small UI helpers ----------
   let statusTimer = null;
@@ -92,6 +88,20 @@
   const fail = (e) => status(String(e), true);
   window.addEventListener('error', (e) => fail(e.message));
   window.addEventListener('unhandledrejection', (e) => fail(e.reason));
+
+  /** Short fingerprint of a text (cyrb53), to tell whether a file is still the one that was edited. */
+  function fingerprint(text) {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      a = Math.imul(a ^ c, 2654435761);
+      b = Math.imul(b ^ c, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  }
 
   function debounce(fn, ms) {
     let t = null;
@@ -131,7 +141,7 @@
     menuEl.classList.remove('hidden');
     const r = menuEl.getBoundingClientRect();
     menuEl.style.left = Math.min(x, window.innerWidth - r.width - 6) + 'px';
-    menuEl.style.top = Math.min(y, window.innerHeight - r.height - 6) + 'px';
+    menuEl.style.top = Math.max(6, Math.min(y, window.innerHeight - r.height - 6)) + 'px';
   }
   const hideMenu = () => menuEl.classList.add('hidden');
   document.addEventListener('mousedown', (e) => {
@@ -144,7 +154,7 @@
   // Resolves with the field values on OK, null on Cancel, or ALT when the optional third button
   // (altLabel) is pressed.
   const ALT = Object.freeze({ alt: true });
-  function openModal({ title, text = '', fields = [], okLabel = 'OK', danger = false, altLabel = null }) {
+  function openModal({ title, text = '', fields = [], okLabel = 'OK', danger = false, altLabel = null, cancelLabel = 'Cancel' }) {
     if (modalResolve) modalResolve(null);
     $('#modal-title').textContent = title;
     $('#modal-text').textContent = text;
@@ -154,6 +164,7 @@
     ok.classList.toggle('danger', danger);
     $('#modal-alt').textContent = altLabel || '';
     $('#modal-alt').classList.toggle('hidden', !altLabel);
+    $('#modal-cancel').textContent = cancelLabel;
     const host = $('#modal-fields');
     host.innerHTML = '';
     const inputs = {};
@@ -168,7 +179,11 @@
         label.appendChild(document.createTextNode(' ' + f.label));
         if (f.help) label.appendChild(Object.assign(document.createElement('small'), { textContent: f.help }));
         host.appendChild(label);
-        inputs[f.id] = { input, field: f };
+        inputs[f.id] = { input, field: f, read: () => input.checked };
+        continue;
+      }
+      if (f.type === 'list') {
+        inputs[f.id] = listField(host, f);
         continue;
       }
       label.className = 'field';
@@ -203,7 +218,7 @@
       label.appendChild(row);
       if (f.help) label.appendChild(Object.assign(document.createElement('small'), { textContent: f.help }));
       host.appendChild(label);
-      inputs[f.id] = { input, field: f };
+      inputs[f.id] = { input, field: f, read: () => input.value.trim() };
     }
     $('#modal-backdrop').classList.remove('hidden');
     const first = fields.length ? inputs[fields[0].id] : null;
@@ -222,11 +237,59 @@
         $('#modal-backdrop').classList.add('hidden');
         resolve(val);
       };
-      modalResolve.collect = () =>
-        Object.fromEntries(
-          Object.entries(inputs).map(([k, v]) => [k, v.input.type === 'checkbox' ? v.input.checked : v.input.value.trim()])
-        );
+      modalResolve.collect = () => Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.read()]));
     });
+  }
+
+  /** A modal field holding a list of short texts, each with a remove button. */
+  function listField(host, f) {
+    const values = [...f.value];
+    const el = document.createElement('div');
+    el.className = 'field';
+    el.innerHTML = `<span>${R.escapeHtml(f.label)}</span><div class="field-list"></div>
+      <div class="field-row"><input type="text" spellcheck="false" placeholder="${R.escapeHtml(f.placeholder || '')}" /><button type="button">Add</button></div>
+      <small>${R.escapeHtml(f.help || '')}</small>`;
+    const list = el.querySelector('.field-list');
+    const input = el.querySelector('input');
+    const draw = () => {
+      list.replaceChildren(
+        ...values.map((v) => {
+          const row = document.createElement('div');
+          row.innerHTML = '<code></code><button type="button" class="icon-btn sm"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>';
+          row.querySelector('code').textContent = v;
+          const btn = row.querySelector('button');
+          btn.title = 'Remove ' + v;
+          btn.addEventListener('click', () => {
+            values.splice(values.indexOf(v), 1);
+            draw();
+          });
+          return row;
+        })
+      );
+      if (!values.length) list.innerHTML = '<div class="muted">None</div>';
+    };
+    const add = () => {
+      const v = input.value.trim();
+      if (v && !values.includes(v)) values.push(v);
+      input.value = '';
+      draw();
+    };
+    el.querySelector('.field-row button').addEventListener('click', add);
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || !input.value.trim()) return;
+      e.preventDefault();
+      add();
+    });
+    draw();
+    host.appendChild(el);
+    return {
+      input,
+      field: f,
+      read: () => {
+        add();
+        return values;
+      },
+    };
   }
   $('#modal').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -258,7 +321,7 @@
 
   // ---------- editor ----------
   const cm = CodeMirror($('#editor-host'), {
-    mode: MODES.markdown,
+    mode: F.forPath('.md').mode,
     lineWrapping: true,
     styleActiveLine: true,
     indentUnit: 2,
@@ -268,12 +331,17 @@
     spellcheck: true,
     extraKeys: {
       Enter: 'newlineAndIndentContinueMarkdownList',
-      Tab: (ed) => (ed.somethingSelected() ? ed.indentSelection('add') : ed.replaceSelection('  ')),
+      Tab: (ed) => {
+        if (ed.somethingSelected()) ed.indentSelection('add');
+        else ed.replaceSelection(ed.getOption('indentWithTabs') ? '\t' : ' '.repeat(ed.getOption('indentUnit')));
+      },
       'Shift-Tab': 'indentLess',
     },
   });
 
-  const tabDirty = (tab) => !!tab && !tab.doc.isClean(tab.cleanGen);
+  const findBar = window.MarviteFind.create($('#find-bar'), cm, { replaceText: (text) => applyEditorText(text), status: (msg) => status(msg) });
+
+  const tabDirty = (tab) => !!tab && (tab.metaDirty || !tab.doc.isClean(tab.cleanGen));
   const isDirty = () => tabDirty(state.file);
   const anyDirty = () => state.tabs.some(tabDirty);
   const tabFor = (path) => state.tabs.find((t) => t.path === path) || null;
@@ -291,7 +359,7 @@
 
   function updateCounts() {
     const text = cm.getValue();
-    if (state.file && state.file.kind === 'json') {
+    if (state.file && !state.file.fmt.prose) {
       $('#status-words').textContent = `${cm.lineCount()} lines · ${text.length} chars`;
       return;
     }
@@ -304,20 +372,55 @@
     $('#status-pos').textContent = state.file ? `Ln ${c.line + 1}, Col ${c.ch + 1}` : '';
   }
 
-  /** Writes one tab (the active one by default) to disk. */
-  async function save(tab = state.file) {
+  /** Line endings a tab is saved with: the project's setting, or what the file has, or what most files have. */
+  async function eolFor(tab) {
+    if (!inProject(tab.path)) return tab.eol || 'lf';
+    const setting = state.settings ? state.settings.lineEndings : 'auto';
+    if (setting !== 'auto') return setting;
+    return tab.eol || invoke('project_eol').catch(() => 'lf');
+  }
+
+  /** Writes one tab (the active one by default) to disk. `quiet` never asks anything (autosave). */
+  async function save(tab = state.file, { quiet = false } = {}) {
     if (!tab) return true;
+    const name = basename(tab.path);
+    if (tab.lossy) {
+      const text = `Some characters in ${name} can't be read as ${encodingName(tab.encoding)} and show as \uFFFD. Saving replaces them for good. Reopening the file with another encoding (status bar) may show them correctly.`;
+      if (quiet) {
+        status(`${name} is not saved automatically: some characters can't be read`, true);
+        return false;
+      }
+      if (!(await confirm('Save with unreadable characters?', text, 'Save anyway', true))) return false;
+      tab.lossy = false;
+    }
     const gen = tab.doc.changeGeneration();
+    const content = tab.doc.getValue();
+    const { encoding, bom } = tab;
     try {
-      await invoke('write_file', { path: tab.path, content: tab.doc.getValue() });
+      const eol = await eolFor(tab);
+      await invoke('write_file', { path: tab.path, content, encoding, bom, eol });
       tab.cleanGen = gen;
+      tab.base = fingerprint(content);
+      tab.eol = eol;
+      tab.mixed = false;
+      if (tab.encoding === encoding) tab.metaDirty = false;
+      await syncDraft(tab);
       updateTitle();
       updateDirtyMarks();
-      status('Saved ' + basename(tab.path));
+      updateFormatStatus();
+      status('Saved ' + name);
       return true;
     } catch (e) {
-      fail('Save failed: ' + e);
-      return false;
+      const unmappable = String(e).startsWith('unmappable: ');
+      const reason = String(e).replace(/^unmappable: /, '');
+      if (!unmappable || quiet) {
+        fail(`${name} was not saved: ${reason}`);
+        return false;
+      }
+      const ok = await confirm('Save as UTF-8?', `${name} can't be saved in its encoding: ${reason}. UTF-8 can store every character.`, 'Save as UTF-8');
+      if (!ok) return false;
+      setEncoding(tab, 'UTF-8');
+      return save(tab);
     }
   }
 
@@ -328,7 +431,7 @@
   }
 
   const autosave = debounce(() => {
-    if (prefs.autosave && isDirty()) save();
+    if (prefs.autosave && isDirty()) save(state.file, { quiet: true });
   }, 1500);
 
   /**
@@ -340,6 +443,103 @@
     if (await saveAll()) return true;
     const names = state.tabs.filter(tabDirty).map((t) => basename(t.path)).join(', ');
     return confirm('Discard changes?', `Could not save: ${names}.`, 'Discard', true);
+  }
+
+  // ---------- crash recovery ----------
+  // Unsaved edits are copied to the app's data folder while typing. A copy is removed as soon as its
+  // tab is saved or closed, so any that are found on start were left by a crash.
+  const SESSION = crypto.randomUUID().slice(0, 8);
+  let draftCount = 0;
+
+  /** Queues work on a tab's copy, so writing and deleting it never overtake each other. */
+  function draftJob(tab, job) {
+    tab.draftQueue = tab.draftQueue.then(job).catch((e) => fail('Could not back up unsaved changes: ' + e));
+    return tab.draftQueue;
+  }
+
+  /** Brings a tab's copy up to date: writes it if there are unsaved edits, removes it if not. */
+  function syncDraft(tab, open = true) {
+    clearTimeout(tab.draftTimer);
+    tab.draftTimer = null;
+    if (!open || !tabDirty(tab)) {
+      if (!tab.hasDraft) return tab.draftQueue;
+      tab.hasDraft = false;
+      return draftJob(tab, () => invoke('delete_draft', { id: tab.draftId }));
+    }
+    tab.hasDraft = true;
+    const draft = {
+      id: tab.draftId,
+      path: tab.path,
+      project: inProject(tab.path) ? state.project.path : null,
+      text: tab.doc.getValue(),
+      encoding: tab.encoding,
+      bom: tab.bom,
+      eol: tab.eol,
+      base: tab.base,
+      savedAt: Date.now(),
+    };
+    return draftJob(tab, () => invoke('save_draft', { draft }));
+  }
+
+  function syncDraftSoon(tab) {
+    if (tab.draftTimer) return;
+    tab.draftTimer = setTimeout(() => syncDraft(tab), cm.lineCount() > 20000 ? 4000 : 800);
+  }
+
+  let externalDraftsOffered = false;
+  /** Offers unsaved edits left by a crash, for the open project and once for files outside any project. */
+  async function offerDrafts() {
+    const project = state.project ? state.project.path : null;
+    const all = (await invoke('list_drafts').catch(() => []))
+      .filter((d) => !d.id.startsWith(SESSION + '-'))
+      .filter((d) => (d.project ? d.project === project : !externalDraftsOffered));
+    externalDraftsOffered = true;
+    if (!all.length) return;
+    const newest = new Map(all.map((d) => [d.path, d]));
+    const res = await openModal({
+      title: 'Restore unsaved changes?',
+      text: `Marvite closed before these edits were saved:\n${[...newest.values()].map((d) => `${relToProject(d.path)} (${new Date(d.savedAt).toLocaleString()})`).join('\n')}`,
+      okLabel: 'Restore',
+      altLabel: 'Discard',
+      cancelLabel: 'Not now',
+    });
+    if (res === null || (state.project ? state.project.path : null) !== project) return;
+    const changed = [];
+    if (res !== ALT) {
+      for (const d of newest.values()) if (await restoreDraft(d)) changed.push(basename(d.path));
+    }
+    for (const d of all) await invoke('delete_draft', { id: d.id }).catch(fail);
+    if (res === ALT) status('Unsaved changes discarded');
+    else if (changed.length) {
+      openModal({
+        title: 'Changed since',
+        text: `${changed.join(', ')} changed on disk after the restored edits were made. Compare before saving: Undo shows the version on disk.`,
+        cancelLabel: 'Close',
+      });
+    } else status('Restored. The changes are not saved yet.');
+  }
+
+  /** Puts a recovered text into its tab, unsaved. Returns whether the file on disk is not the one that was edited. */
+  async function restoreDraft(d) {
+    let { path } = d;
+    const exists = (await invoke('path_kind', { path })) === 'file';
+    if (exists && !inProject(path)) path = await invoke('open_external_file', { path });
+    let tab = tabFor(path);
+    if (!tab) {
+      if (exists) tab = await loadTab(path);
+      else state.tabs.push((tab = newTab(path, { text: '', encoding: d.encoding, bom: d.bom, eol: d.eol })));
+    }
+    const changed = exists && tab.base !== d.base;
+    tab.doc.replaceRange(d.text, CodeMirror.Pos(0, 0), CodeMirror.Pos(tab.doc.lastLine()), 'restore');
+    if (tab.encoding !== d.encoding || tab.bom !== d.bom) tab.metaDirty = true;
+    tab.encoding = d.encoding;
+    tab.bom = d.bom;
+    tab.eol = d.eol;
+    if (!exists) tab.metaDirty = true;
+    await syncDraft(tab);
+    if (state.file === tab) state.file = null;
+    activateTab(tab, { focusEditor: false });
+    return changed;
   }
 
   function showWelcome(show) {
@@ -357,12 +557,41 @@
     }
   }
 
+  /** A tab for `file`, as returned by the read_file command. */
+  function newTab(path, file) {
+    const fmt = F.forPath(path);
+    const doc = CodeMirror.Doc(file.text, fmt.mode);
+    return {
+      path,
+      doc,
+      // The file format, and which preview it has.
+      fmt,
+      kind: fmt.preview,
+      // The format whose mode the document currently uses.
+      docFmt: fmt,
+      indent: (!fmt.prose && F.detectIndent(file.text)) || { tabs: false, unit: fmt.indent },
+      cleanGen: doc.changeGeneration(true),
+      wasDirty: false,
+      // Set when only the encoding was changed, which the document's history doesn't know about.
+      metaDirty: false,
+      encoding: file.encoding,
+      bom: file.bom,
+      eol: file.eol,
+      mixed: !!file.mixed_eol,
+      lossy: !!file.lossy,
+      // What the file on disk contained.
+      base: fingerprint(file.text),
+      lastUsed: 0,
+      draftId: `${SESSION}-${++draftCount}`,
+      hasDraft: false,
+      draftTimer: null,
+      draftQueue: Promise.resolve(),
+    };
+  }
+
   /** Loads a file into a new tab (placed after the active one) without showing it. */
   async function loadTab(path) {
-    const content = await invoke('read_file', { path });
-    const kind = kindOf(path);
-    const doc = CodeMirror.Doc(content, MODES[kind]);
-    const tab = { path, kind, doc, cleanGen: doc.changeGeneration(true), docKind: kind, wasDirty: false };
+    const tab = newTab(path, await invoke('read_file', { path }));
     const at = state.file ? state.tabs.indexOf(state.file) + 1 : state.tabs.length;
     state.tabs.splice(at, 0, tab);
     return tab;
@@ -383,21 +612,16 @@
   }
 
   function activateTab(tab, { focusEditor = true } = {}) {
+    tab.lastUsed = Date.now();
     if (state.file === tab) {
-      if (prefs.panels.editor && focusEditor) cm.focus();
+      if (shownPanels().editor && focusEditor) cm.focus();
       return;
     }
     // Leaving a tab keeps its edits in memory (it stays marked as unsaved); autosave still applies.
-    if (prefs.autosave && isDirty()) save();
+    if (prefs.autosave && isDirty()) save(state.file, { quiet: true });
     cm.swapDoc(tab.doc);
-    if (tab.docKind !== tab.kind) {
-      cm.setOption('mode', MODES[tab.kind]);
-      tab.docKind = tab.kind;
-    }
-    cm.setOption('spellcheck', tab.kind === 'markdown');
     state.file = tab;
-    showPreviewKind(tab.kind);
-    if (tab.kind === 'json') jsonView.load(tab.doc.getValue());
+    applyFormat(tab);
     const path = tab.path;
     state.selected = path;
     for (let d = dirname(path); state.project && isInside(d, state.project.path) && d !== state.project.path; d = dirname(d)) {
@@ -415,8 +639,167 @@
     renderPreview(true);
     renderOutline();
     cm.refresh();
-    if (prefs.panels.editor && focusEditor) cm.focus();
+    if (shownPanels().editor && focusEditor) cm.focus();
   }
+
+  /** Sets the editor and preview up for the active tab's format. */
+  function applyFormat(tab) {
+    if (tab.docFmt !== tab.fmt) {
+      cm.setOption('mode', tab.fmt.mode);
+      tab.docFmt = tab.fmt;
+    }
+    const code = !tab.fmt.prose;
+    cm.setOption('spellcheck', !code);
+    cm.setOption('lineNumbers', code);
+    // One endless line, as in minified JSON, is unreadable without wrapping.
+    cm.setOption('lineWrapping', !code || tab.kind === 'json');
+    cm.setOption('indentUnit', tab.indent.unit);
+    cm.setOption('indentWithTabs', tab.indent.tabs);
+    $('#editor-host').classList.toggle('code', code);
+    showPreviewKind(tab.kind);
+    if (tab.kind === 'json') jsonView.load(tab.doc.getValue());
+    applyPanels();
+    updateFormatStatus();
+  }
+
+  // ---------- encoding, line endings, prettify ----------
+  const ENCODINGS = [
+    ['UTF-8', 'UTF-8'],
+    ['UTF-16LE', 'UTF-16 LE'],
+    ['UTF-16BE', 'UTF-16 BE'],
+    ['windows-1252', 'Western (Windows-1252)'],
+    ['windows-1250', 'Central European (Windows-1250)'],
+    ['ISO-8859-2', 'Central European (ISO-8859-2)'],
+    ['windows-1251', 'Cyrillic (Windows-1251)'],
+    ['KOI8-R', 'Cyrillic (KOI8-R)'],
+    ['windows-1253', 'Greek (Windows-1253)'],
+    ['windows-1254', 'Turkish (Windows-1254)'],
+    ['Shift_JIS', 'Japanese (Shift JIS)'],
+    ['EUC-JP', 'Japanese (EUC-JP)'],
+    ['gb18030', 'Chinese, simplified (GB18030)'],
+    ['Big5', 'Chinese, traditional (Big5)'],
+    ['EUC-KR', 'Korean (EUC-KR)'],
+  ];
+  const encodingName = (label) => label.replace(/^windows/, 'Windows').replace(/^gb/, 'GB');
+  const EOL_NAMES = { lf: 'LF', crlf: 'CRLF', cr: 'CR' };
+
+  function updateFormatStatus() {
+    const tab = state.file;
+    $('#status-format').textContent = tab ? tab.fmt.name : '';
+    $('#status-prettify').classList.toggle('hidden', !tab || !tab.fmt.prettier);
+    const enc = $('#status-encoding');
+    enc.classList.toggle('hidden', !tab);
+    enc.classList.toggle('error', !!tab && tab.lossy);
+    const eol = $('#status-eol');
+    eol.classList.toggle('hidden', !tab);
+    if (!tab) return;
+    enc.textContent = encodingName(tab.encoding) + (tab.bom && tab.encoding === 'UTF-8' ? ' BOM' : '');
+    enc.title = tab.lossy ? "Some characters can't be read in this encoding. Click to try another." : 'File encoding. Click to convert it or to read the file differently.';
+    const setting = inProject(tab.path) && state.settings ? state.settings.lineEndings : 'auto';
+    const shown = setting === 'auto' ? tab.eol : setting;
+    eol.textContent = shown ? EOL_NAMES[shown] : 'Auto';
+    eol.title =
+      (tab.mixed ? 'This file mixes line endings; saving makes them all the same. ' : '') +
+      (setting !== 'auto' ? 'Line endings, set for the whole project.' : shown ? 'Line endings, as found in the file.' : 'New files get the line endings most files in the project have.') +
+      (inProject(tab.path) ? ' Click to change them in Project settings.' : '');
+  }
+
+  function setEncoding(tab, encoding) {
+    tab.encoding = encoding;
+    tab.bom = false;
+    tab.metaDirty = true;
+    syncDraft(tab);
+    updateTitle();
+    updateDirtyMarks();
+    updateFormatStatus();
+  }
+
+  function encodingMenu() {
+    const tab = state.file;
+    if (!tab) return;
+    const r = $('#status-encoding').getBoundingClientRect();
+    const isUtf8 = tab.encoding === 'UTF-8';
+    showMenu(r.left, r.top - 8, [
+      {
+        label: 'Convert to UTF-8',
+        disabled: (isUtf8 && !tab.bom) || tab.lossy,
+        action: () => {
+          setEncoding(tab, 'UTF-8');
+          autosave();
+          status(`${basename(tab.path)} will be saved as UTF-8`);
+        },
+      },
+      '-',
+      ...ENCODINGS.map(([label, name]) => ({
+        label: 'Read as ' + name,
+        hint: label.toLowerCase() === tab.encoding.toLowerCase() ? 'current' : '',
+        action: () => reopenWith(tab, label),
+      })),
+    ]);
+  }
+
+  async function reopenWith(tab, encoding) {
+    if (tabDirty(tab) && !(await confirm('Reopen the file?', 'Its unsaved changes will be lost.', 'Reopen', true))) return;
+    try {
+      replaceContent(tab, await invoke('read_file', { path: tab.path, encoding }));
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /** Replaces a tab's content with a fresh read of its file; there is nothing to undo to after that. */
+  function replaceContent(tab, file) {
+    const active = tab === state.file;
+    if (file.text !== tab.doc.getValue()) {
+      const cursor = tab.doc.getCursor();
+      const scroll = active ? cm.getScrollInfo() : null;
+      tab.doc.setValue(file.text);
+      tab.doc.setCursor(cursor);
+      if (active) cm.scrollTo(scroll.left, scroll.top);
+    }
+    tab.cleanGen = tab.doc.changeGeneration(true);
+    tab.metaDirty = false;
+    tab.encoding = file.encoding;
+    tab.bom = file.bom;
+    tab.eol = file.eol;
+    tab.mixed = file.mixed_eol;
+    tab.lossy = file.lossy;
+    tab.base = fingerprint(file.text);
+    syncDraft(tab);
+    if (active) {
+      updateTitle();
+      updateFormatStatus();
+    }
+    updateDirtyMarks();
+  }
+
+  async function prettify() {
+    const tab = state.file;
+    if (!tab) return;
+    if (!tab.fmt.prettier) {
+      status(`Prettify isn't available for ${tab.fmt.name} files`);
+      return;
+    }
+    const text = tab.doc.getValue();
+    let out;
+    try {
+      out = await F.prettify(tab.fmt, text, tab.indent);
+    } catch (e) {
+      // Prettier appends a code frame after the first line.
+      fail(`Can't prettify, the file has a syntax error: ${String((e && e.message) || e).split('\n')[0]}`);
+      return;
+    }
+    if (state.file !== tab || tab.doc.getValue() !== text) return;
+    if (out === text) {
+      status('Already formatted');
+      return;
+    }
+    applyEditorText(out);
+    status('Formatted. Undo brings the old layout back.');
+  }
+  $('#status-prettify').addEventListener('click', prettify);
+  $('#status-encoding').addEventListener('click', encodingMenu);
+  $('#status-eol').addEventListener('click', () => state.file && inProject(state.file.path) && projectSettingsDialog());
 
   /** Closes one tab, asking what to do with unsaved edits. Returns false if cancelled. */
   async function closeTab(tab) {
@@ -440,6 +823,7 @@
     const i = state.tabs.indexOf(tab);
     if (i < 0) return;
     state.tabs.splice(i, 1);
+    syncDraft(tab, false);
     if (state.file === tab) {
       const next = state.tabs[i] || state.tabs[i - 1];
       if (next) {
@@ -462,6 +846,7 @@
 
   /** Forgets every tab without asking (callers settle unsaved edits first). */
   function dropAllTabs() {
+    state.tabs.forEach((t) => syncDraft(t, false));
     state.tabs = [];
     closeFile();
   }
@@ -469,8 +854,11 @@
   /** Shows the empty state (no active document). */
   function closeFile() {
     state.file = null;
+    findBar.close();
     showPreviewKind('markdown');
-    cm.swapDoc(CodeMirror.Doc('', MODES.markdown));
+    cm.swapDoc(CodeMirror.Doc('', null));
+    applyPanels();
+    updateFormatStatus();
     $('#status-path').textContent = state.project ? state.project.path : '';
     showWelcome(true);
     renderTabs();
@@ -484,7 +872,11 @@
 
   // ---------- tab bar ----------
   const tabbarEl = $('#tabbar');
-  const fileIcon = (name) => (MD_EXT.test(name) ? ICONS.md : JSON_EXT.test(name) ? ICONS.json : ICONS.file);
+  const fileIcon = (name) => {
+    const fmt = F.forPath(name);
+    return ICONS[fmt.icon] || ICONS.code;
+  };
+  const isMarkdown = (name) => F.forPath(name).preview === 'markdown';
   const CLOSE_ICON = '<svg class="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg><span class="dot"></span>';
 
   function renderTabs() {
@@ -496,7 +888,7 @@
     for (const tab of state.tabs) {
       const name = basename(tab.path);
       const el = document.createElement('div');
-      el.className = 'tab' + (MD_EXT.test(name) ? ' md' : '') + (tab === state.file ? ' active' : '') + (tabDirty(tab) ? ' dirty' : '');
+      el.className = 'tab' + (isMarkdown(name) ? ' md' : '') + (tab === state.file ? ' active' : '') + (tabDirty(tab) ? ' dirty' : '');
       el.setAttribute('role', 'tab');
       el.setAttribute('aria-selected', String(tab === state.file));
       el.draggable = true;
@@ -572,7 +964,6 @@
     if (!tab) return;
     const others = state.tabs.filter((t) => t !== tab);
     const i = state.tabs.indexOf(tab);
-    const inProject = state.project && isInside(tab.path, state.project.path);
     showMenu(e.clientX, e.clientY, [
       { label: 'Close', hint: 'Ctrl+W', action: () => closeTab(tab) },
       { label: 'Close others', disabled: !others.length, action: () => closeTabs(others) },
@@ -582,7 +973,7 @@
       '-',
       { label: 'Save', hint: 'Ctrl+S', disabled: !tabDirty(tab), action: () => save(tab) },
       { label: 'Copy path', action: () => navigator.clipboard.writeText(tab.path).then(() => status('Path copied')) },
-      { label: 'Reveal in file tree', disabled: !inProject, action: () => revealInTree(tab.path) },
+      { label: 'Reveal in file tree', disabled: !inProject(tab.path), action: () => revealInTree(tab.path) },
     ]);
   });
 
@@ -636,6 +1027,8 @@
     renderPreviewSoon();
     renderOutlineSoon();
     autosave();
+    if (state.file) syncDraftSoon(state.file);
+    if (prefs.sideView === 'search') searchView.refresh();
   });
   cm.on('cursorActivity', () => {
     updateCursor();
@@ -646,18 +1039,22 @@
   const previewPane = $('#panel-preview');
   const jsonHost = $('#json-view');
 
+  const htmlHost = $('#html-view');
+
   function showPreviewKind(kind) {
-    previewEl.classList.toggle('hidden', kind === 'json');
+    previewEl.classList.toggle('hidden', kind !== 'markdown');
     jsonHost.classList.toggle('hidden', kind !== 'json');
+    htmlHost.classList.toggle('hidden', kind !== 'html');
+    if (kind !== 'html') htmlView.clear();
     previewPane.scrollTop = 0;
   }
 
-  /** Puts text produced by the JSON view into the editor as one undoable change. */
+  /** Puts a new version of the whole text into the editor as one undoable change. */
   function applyEditorText(text) {
     const { left, top } = cm.getScrollInfo();
     const cursor = cm.getCursor();
     cm.operation(() => {
-      cm.replaceRange(text, CodeMirror.Pos(cm.firstLine(), 0), CodeMirror.Pos(cm.lastLine()), 'jsonview');
+      cm.replaceRange(text, CodeMirror.Pos(cm.firstLine(), 0), CodeMirror.Pos(cm.lastLine()), 'rewrite');
       cm.setCursor(cursor);
       cm.scrollTo(left, top);
     });
@@ -665,7 +1062,7 @@
 
   let revealMark = null;
   function revealLine(line, ch = 0) {
-    if (!prefs.panels.editor) return;
+    if (!shownPanels().editor) return;
     cm.setCursor({ line, ch });
     const y = cm.heightAtLine(line, 'local');
     cm.scrollTo(null, Math.max(0, y - cm.getScrollInfo().clientHeight / 3));
@@ -691,6 +1088,19 @@
     showMenu: (x, y, items) => showMenu(x, y, items),
     status,
   });
+
+  // In a web page a leading slash means the site's root; the project folder is the best guess for it.
+  function pageFile(rel) {
+    const path = safeDecode(rel.split(/[?#]/)[0]);
+    const { path: page } = state.file;
+    return path.startsWith('/') && inProject(page) ? resolvePath(state.project.path, path.slice(1)) : resolvePath(dirname(page), path);
+  }
+  const htmlView = window.MarviteHtml.create(htmlHost, {
+    resolve: (rel) => TAURI.core.convertFileSrc(pageFile(rel)),
+    read: async (rel) => (await invoke('read_file', { path: pageFile(rel) })).text,
+    onLink: (href) => openLink(href, pageFile),
+  });
+
   let renderSeq = 0;
   let lineAnchors = [];
   let lastRenderMs = 0;
@@ -779,9 +1189,10 @@
       lineAnchors = [];
       return;
     }
-    if (state.file.kind === 'json') {
+    if (state.file.kind !== 'markdown') {
       lineAnchors = [];
-      jsonView.update(cm.getValue());
+      if (state.file.kind === 'json') jsonView.update(cm.getValue());
+      if (state.file.kind === 'html') htmlView.update(cm.getValue(), state.file);
       return;
     }
     const t0 = performance.now();
@@ -814,11 +1225,7 @@
     imgs.forEach((img) => {
       const src = img.getAttribute('src');
       if (/^(https?:|data:|blob:|asset:)/i.test(src)) return;
-      let decoded = src;
-      try {
-        decoded = decodeURI(src);
-      } catch (_) {}
-      img.src = TAURI.core.convertFileSrc(resolvePath(base, decoded.split(/[?#]/)[0]));
+      img.src = TAURI.core.convertFileSrc(resolvePath(base, safeDecode(src).split(/[?#]/)[0]));
     });
   }
 
@@ -828,7 +1235,7 @@
    */
   function collectAnchors() {
     lineAnchors = [];
-    if (!state.file) return;
+    if (!state.file || state.file.kind !== 'markdown') return;
     const top = previewPane.getBoundingClientRect().top - previewPane.scrollTop;
     const lastLine = cm.lastLine();
     const raw = Array.from(previewEl.querySelectorAll('[data-line]'))
@@ -880,7 +1287,8 @@
   const SYNC_OFFSET = 8;
 
   function syncFrom(source) {
-    if (!prefs.panels.editor || !prefs.panels.preview || !state.file || lineAnchors.length < 2) return;
+    const shown = shownPanels();
+    if (!shown.editor || !shown.preview || !state.file || lineAnchors.length < 2) return;
     const info = cm.getScrollInfo();
     const previewMax = previewPane.scrollHeight - previewPane.clientHeight;
     if (source === 'editor') {
@@ -948,18 +1356,36 @@
     if (href.startsWith('#')) {
       const target = previewEl.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`);
       if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (/^(https?:|mailto:)/i.test(href)) {
-      invoke('plugin:opener|open_url', { url: href }).catch(fail);
     } else if (state.file) {
-      let rel = href.split('#')[0];
-      try {
-        rel = decodeURI(rel);
-      } catch (_) {}
-      const target = resolvePath(dirname(state.file.path), rel);
-      if (DOC_EXT.test(target)) openFile(target);
-      else status('Only markdown and JSON files can be opened from links');
+      openLink(href, (rel) => resolvePath(dirname(state.file.path), safeDecode(rel.split('#')[0])));
     }
   });
+
+  function safeDecode(url) {
+    try {
+      return decodeURI(url);
+    } catch (_) {
+      return url;
+    }
+  }
+
+  /** Follows a link of the previewed document: web links in the browser, files in a tab, folders in the tree. */
+  async function openLink(href, toPath) {
+    if (href.startsWith('//')) href = 'https:' + href;
+    if (/^(https?:|mailto:|tel:)/i.test(href)) {
+      invoke('plugin:opener|open_url', { url: href }).catch(fail);
+      return;
+    }
+    if (/^[a-z][a-z0-9+.-]+:/i.test(href)) {
+      status("Links of this kind can't be opened: " + href);
+      return;
+    }
+    const path = toPath(href);
+    const kind = await invoke('path_kind', { path });
+    if (kind === 'file') openAnyFile(path);
+    else if (kind === 'dir' && inProject(path)) revealInTree(path);
+    else status(`${relToProject(path)} ${kind === 'dir' ? 'is a folder outside the project' : "doesn't exist"}`, true);
+  }
 
   function toggleTask(box) {
     const li = box.closest('[data-task-line]');
@@ -978,6 +1404,7 @@
     chevron: '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
     folder: '<svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>',
     md: '<svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M8.5 16v-4l2 2.2 2-2.2v4M15.5 12v4m-1.3-1.3 1.3 1.3 1.3-1.3"/></svg>',
+    code: '<svg viewBox="0 0 24 24"><path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.3 6l-2.6 12"/></svg>',
     file: '<svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5"/></svg>',
     json: '<svg viewBox="0 0 24 24"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M10 11.5c-1 0-1.3.5-1.3 1.2v.6c0 .5-.3.8-.9.8.6 0 .9.3.9.8v.6c0 .7.3 1.2 1.3 1.2M14 11.5c1 0 1.3.5 1.3 1.2v.6c0 .5.3.8.9.8-.6 0-.9.3-.9.8v.6c0 .7-.3 1.2-1.3 1.2"/></svg>',
   };
@@ -986,7 +1413,7 @@
     if (!state.project) return;
     const project = state.project.path;
     try {
-      const listing = await invoke('list_tree');
+      const listing = await invoke('list_tree', { docExts: F.docExts });
       if (!state.project || state.project.path !== project) return;
       state.tree = listing.nodes;
       state.treeTruncated = listing.truncated;
@@ -1018,7 +1445,8 @@
     const walk = (nodes, depth) => {
       for (const node of nodes) {
         const row = document.createElement('div');
-        row.className = 'tree-row' + (node.isDir ? ' dir' : DOC_EXT.test(node.name) ? ' md' : ' other');
+        row.className = 'tree-row' + (node.isDir ? ' dir' : isMarkdown(node.name) || F.forPath(node.name).doc ? ' md' : F.known(node.name) ? '' : ' other');
+        if (node.excluded) row.classList.add('excluded');
         row.dataset.path = node.path;
         row.dataset.dir = node.isDir ? '1' : '';
         row.style.paddingLeft = 10 + depth * 14 + 'px';
@@ -1028,13 +1456,13 @@
         if (node.isDir ? dirtyDirs.has(node.path) : dirtyFiles.has(node.path)) row.classList.add(node.isDir ? 'has-dirty' : 'dirty');
         if (node.path === state.selected) row.classList.add('selected');
         row.innerHTML =
-          `<span class="twisty">${node.isDir ? ICONS.chevron : ''}</span>` +
+          `<span class="twisty">${node.isDir && !node.excluded ? ICONS.chevron : ''}</span>` +
           `<span class="ficon">${node.isDir ? ICONS.folder : fileIcon(node.name)}</span>`;
         const label = document.createElement('span');
         label.className = 'fname';
         label.textContent = node.name;
         row.appendChild(label);
-        row.title = relToProject(node.path) + (row.classList.contains('dirty') ? ' (unsaved changes)' : '');
+        row.title = relToProject(node.path) + (node.excluded ? ' (excluded from search)' : row.classList.contains('dirty') ? ' (unsaved changes)' : '');
         frag.appendChild(row);
         if (open) walk(node.children, depth + 1);
       }
@@ -1097,7 +1525,10 @@
     }
     const path = row.dataset.path;
     state.selected = path;
-    if (row.dataset.dir) {
+    if (row.classList.contains('excluded')) {
+      renderTree();
+      status('Excluded folder. Right-click it to include it again.');
+    } else if (row.dataset.dir) {
       if (state.expanded.has(path)) state.expanded.delete(path);
       else state.expanded.add(path);
       renderTree();
@@ -1126,6 +1557,9 @@
       { label: 'New folder…', action: () => newEntry(dir, true) },
       '-',
       ...(isDir || isRoot ? [] : [{ label: 'Open', action: () => openFile(path) }]),
+      ...(isDir && !isRoot
+        ? [row.classList.contains('excluded') ? { label: 'Include in search', action: () => includeFolder(path) } : { label: 'Exclude from search', action: () => excludeFolder(path) }]
+        : []),
       { label: 'Rename…', hint: 'F2', disabled: isRoot, action: () => renameEntry(path) },
       { label: 'Copy path', action: () => navigator.clipboard.writeText(path).then(() => status('Path copied')) },
       '-',
@@ -1143,6 +1577,41 @@
       deleteEntry(state.selected);
     }
   });
+
+  async function saveSettings(settings) {
+    await invoke('save_project_settings', { settings });
+    state.settings = settings;
+    updateFormatStatus();
+    searchView.refresh();
+    await refreshTree();
+  }
+
+  const relSlashes = (path) => relToProject(path).replace(/\\/g, '/');
+
+  async function excludeFolder(path) {
+    const rel = relSlashes(path);
+    try {
+      const settings = await invoke('get_project_settings');
+      await saveSettings({ ...settings, exclude: [...settings.exclude, '/' + rel] });
+      status(`${rel} is no longer searched`);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async function includeFolder(path) {
+    const rel = relSlashes(path);
+    const name = basename(path);
+    const plain = (x) => x.trim().replace(/^\/+|\/+$/g, '');
+    try {
+      const settings = await invoke('get_project_settings');
+      const byName = settings.exclude.some((x) => !x.trim().startsWith('/') && plain(x) === name);
+      await saveSettings({ ...settings, exclude: settings.exclude.filter((x) => plain(x) !== rel && !(plain(x) === name && !x.trim().startsWith('/'))) });
+      status(byName ? `Every folder named ${name} is searched now` : `${rel} is searched now`);
+    } catch (e) {
+      fail(e);
+    }
+  }
 
   function targetDir() {
     if (!state.project) return null;
@@ -1190,15 +1659,13 @@
       for (const tab of state.tabs) {
         if (!isInside(tab.path, path)) continue;
         tab.path = remapPath(tab.path, path, dest);
-        tab.kind = kindOf(tab.path);
+        tab.fmt = F.forPath(tab.path);
+        tab.kind = tab.fmt.preview;
+        syncDraft(tab);
       }
-      if (state.file && state.file.docKind !== state.file.kind) {
-        // Renamed between .md and .json: switch highlighting and preview.
-        cm.setOption('mode', MODES[state.file.kind]);
-        cm.setOption('spellcheck', state.file.kind === 'markdown');
-        state.file.docKind = state.file.kind;
-        showPreviewKind(state.file.kind);
-        if (state.file.kind === 'json') jsonView.load(cm.getValue());
+      if (state.file && state.file.docFmt !== state.file.fmt) {
+        // The new extension means another format.
+        applyFormat(state.file);
         renderPreview(true);
         renderOutline();
       }
@@ -1328,6 +1795,11 @@
       outlineEl.innerHTML = '<div class="tree-empty">Open a document to see its outline.</div>';
       return;
     }
+    if (state.file.kind !== 'json' && state.file.kind !== 'markdown') {
+      outlineItems = [];
+      outlineEl.innerHTML = '<div class="tree-empty">There is no outline for this kind of file.</div>';
+      return;
+    }
     const items = state.file.kind === 'json' ? jsonHeadings(cm.getValue()) : markdownHeadings(cm.getDoc());
     if (items === null) {
       outlineEl.innerHTML = '<div class="tree-empty">The JSON doesn’t parse; fix it to see its outline.</div>';
@@ -1383,7 +1855,7 @@
     if (!row) return;
     const h = outlineItems[+row.dataset.index];
     if (!h) return;
-    if (prefs.panels.editor) {
+    if (shownPanels().editor) {
       cm.setCursor({ line: h.line, ch: 0 });
       const y = cm.heightAtLine(h.line, 'local');
       cm.scrollTo(null, Math.max(0, y - 8));
@@ -1398,22 +1870,73 @@
     row.classList.add('current');
   });
 
+  // ---------- search ----------
+  const searchEl = $('#search-view');
+  const searchView = window.MarviteSearch.createView(searchEl, {
+    search: (query) =>
+      invoke('search_project', {
+        query,
+        open: Object.fromEntries(state.tabs.filter((t) => tabDirty(t) && inProject(t.path)).map((t) => [t.path, t.doc.getValue()])),
+      }),
+    cancel: () => invoke('cancel_search').catch(() => {}),
+    hasProject: () => !!state.project,
+    relative: relToProject,
+    icon: fileIcon,
+    open: async (path, match) => {
+      await openFile(path, { focusEditor: false });
+      if (!state.file || state.file.path !== path) return;
+      showEditor();
+      revealLine(match.line);
+      cm.setSelection({ line: match.line, ch: match.start }, { line: match.line, ch: match.end }, { scroll: false });
+      cm.scrollIntoView({ from: { line: match.line, ch: match.start }, to: { line: match.line, ch: match.end } }, 40);
+      cm.focus();
+    },
+  });
+
+  const goTo = window.MarviteSearch.createGoTo($('#goto-backdrop'), {
+    files: () => (state.project ? invoke('list_files').catch(() => []) : []),
+    recent: () => [...state.tabs].sort((a, b) => b.lastUsed - a.lastUsed).map((t) => t.path),
+    relative: relToProject,
+    icon: fileIcon,
+    open: (path) => openFile(path),
+  });
+
+  /** Makes the editor visible, for commands that work on the text. */
+  function showEditor() {
+    if (!shownPanels().editor) togglePanel('editor');
+  }
+
+  function openFind(options) {
+    if (!state.file) return;
+    showEditor();
+    findBar.open(options);
+  }
+
+  function openSearch() {
+    if (!prefs.panels.tree) togglePanel('tree');
+    const sel = state.file ? cm.getSelection() : '';
+    setSideView('search');
+    searchView.focus(sel && !sel.includes('\n') ? sel : '');
+  }
+
+  const SIDE_VIEWS = { files: [treeEl, 'Files'], outline: [outlineEl, 'Outline'], search: [searchEl, 'Search'] };
+
   function setSideView(view) {
-    prefs.sideView = view === 'outline' ? 'outline' : 'files';
+    prefs.sideView = SIDE_VIEWS[view] ? view : 'files';
     savePrefs();
-    const outline = prefs.sideView === 'outline';
     document.querySelectorAll('.side-mode').forEach((b) => {
       const on = b.dataset.view === prefs.sideView;
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', String(on));
     });
-    treeEl.classList.toggle('hidden', outline);
-    outlineEl.classList.toggle('hidden', !outline);
-    $('#tree-actions').classList.toggle('hidden', outline);
-    $('#tree-title').textContent = outline ? 'Outline' : state.project ? state.project.name : 'Files';
-    if (outline) renderOutline();
+    for (const [name, [el]] of Object.entries(SIDE_VIEWS)) el.classList.toggle('hidden', name !== prefs.sideView);
+    const files = prefs.sideView === 'files';
+    $('#tree-actions').classList.toggle('hidden', !files);
+    $('#tree-title').textContent = files && state.project ? state.project.name : SIDE_VIEWS[prefs.sideView][1];
+    if (prefs.sideView === 'outline') renderOutline();
+    if (prefs.sideView === 'search') searchView.refresh();
   }
-  document.querySelectorAll('.side-mode').forEach((b) => b.addEventListener('click', () => setSideView(b.dataset.view)));
+  document.querySelectorAll('.side-mode').forEach((b) => b.addEventListener('click', () => (b.dataset.view === 'search' ? openSearch() : setSideView(b.dataset.view))));
 
   // ---------- projects ----------
   const README_RE = /^readme\.md$/i;
@@ -1429,7 +1952,11 @@
     $('#project-name').textContent = info.name;
     if (prefs.sideView === 'files') $('#tree-title').textContent = info.name;
     renderTree();
+    state.settings = null;
+    goTo.reset();
+    searchView.reset();
     const [settings] = await Promise.all([invoke('get_project_settings').catch(() => null), refreshTree()]);
+    state.settings = settings;
     if (!state.tree.some((n) => !n.isDir)) {
       state.tree.filter((n) => n.isDir).forEach((n) => state.expanded.add(n.path));
       renderTree();
@@ -1462,6 +1989,8 @@
       if (readme) toOpen = readme.path;
     }
     if (toOpen) await openFile(toOpen, { focusEditor: false });
+    updateFormatStatus();
+    offerDrafts();
   }
 
   async function openProject(path) {
@@ -1526,20 +2055,33 @@
           ],
         },
         { id: 'markdownOnly', label: 'Show only markdown and JSON files in the tree', type: 'checkbox', value: current.markdownOnly },
-        { id: 'exclude', label: 'Folders to skip (comma-separated)', value: current.exclude.join(', ') },
+        {
+          id: 'lineEndings',
+          label: 'Line endings of saved files',
+          type: 'select',
+          value: current.lineEndings,
+          options: [
+            ['auto', 'Automatic: keep what each file has'],
+            ['lf', 'LF (Linux, macOS)'],
+            ['crlf', 'CRLF (Windows)'],
+          ],
+          help: 'With Automatic, new files get what most files in the project have.',
+        },
+        {
+          id: 'exclude',
+          label: 'Excluded folders (not searched, contents not listed)',
+          type: 'list',
+          value: current.exclude,
+          placeholder: 'build or /docs/old',
+          help: 'A name excludes every folder called that; a path starting with / excludes that one folder.',
+        },
       ],
       okLabel: 'Save',
     });
     if (!res) return;
-    const settings = {
-      startup: res.startup,
-      markdownOnly: res.markdownOnly,
-      exclude: res.exclude.split(',').map((x) => x.trim()).filter(Boolean),
-    };
     try {
-      await invoke('save_project_settings', { settings });
+      await saveSettings({ ...current, ...res });
       status('Project settings saved');
-      await refreshTree();
     } catch (e) {
       fail(e);
     }
@@ -1549,8 +2091,11 @@
     if (!(await settleAll())) return;
     await invoke('close_project');
     state.project = null;
+    state.settings = null;
     state.tree = [];
     dropAllTabs();
+    goTo.reset();
+    searchView.reset();
     $('#project-name').textContent = 'No project';
     if (prefs.sideView === 'files') $('#tree-title').textContent = 'Files';
     renderTree();
@@ -1575,9 +2120,9 @@
         options: {
           multiple: false,
           directory: false,
-          title: 'Open markdown file',
+          title: 'Open file',
           filters: [
-            { name: 'Markdown and JSON', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx', 'json', 'txt'] },
+            { name: 'Documents and code', extensions: F.allExts },
             { name: 'All files', extensions: ['*'] },
           ],
         },
@@ -1634,30 +2179,28 @@
       status(`${basename(path)} changed on disk; your unsaved edits are kept`);
       return;
     }
-    let content;
+    let file;
     try {
-      content = await invoke('read_file', { path });
+      file = await invoke('read_file', { path });
+      // Detection is a guess for anything but UTF-8, so stay with the encoding the tab already has.
+      if (file.encoding !== tab.encoding && (file.encoding !== 'UTF-8' || /^[\0-\x7f]*$/.test(file.text))) {
+        file = await invoke('read_file', { path, encoding: tab.encoding });
+      }
     } catch (_) {
       if (tab === state.file) status(`${basename(path)} was moved or deleted on disk`, true);
       return;
     }
-    if (!state.tabs.includes(tab) || tab.path !== path || tabDirty(tab) || content === tab.doc.getValue()) return;
-    const active = tab === state.file;
-    const cursor = tab.doc.getCursor();
-    const scroll = active ? cm.getScrollInfo() : null;
-    tab.doc.setValue(content);
-    tab.cleanGen = tab.doc.changeGeneration(true);
-    tab.doc.setCursor(cursor);
-    if (active) {
-      cm.scrollTo(scroll.left, scroll.top);
-      updateTitle();
-    }
-    updateDirtyMarks();
+    if (!state.tabs.includes(tab) || tab.path !== path || tabDirty(tab)) return;
+    const same = file.text === tab.doc.getValue();
+    if (same && file.encoding === tab.encoding && file.eol === tab.eol) return;
+    replaceContent(tab, file);
+    if (same) return;
     status(`Reloaded ${basename(path)} (changed on disk)`);
   }
 
   TAURI.event.listen('fs-changed', (event) => {
     refreshTreeSoon();
+    if (prefs.sideView === 'search') searchView.refresh();
     for (const tab of state.tabs) if (event.payload.includes(tab.path)) reloadFromDisk(tab);
   });
 
@@ -1696,8 +2239,15 @@
   // ---------- panels ----------
   const panelEls = { tree: $('#panel-tree'), editor: $('#panel-editor'), preview: $('#panel-preview') };
 
-  function applyPanels() {
+  /** The panels on screen. A file without a preview gives all the room to the editor. */
+  function shownPanels() {
     const v = prefs.panels;
+    if (!state.file || state.file.kind) return v;
+    return { tree: v.tree, editor: v.editor || v.preview, preview: false };
+  }
+
+  function applyPanels() {
+    const v = shownPanels();
     const visible = PANELS.filter((p) => v[p]);
     for (const p of PANELS) {
       panelEls[p].classList.toggle('collapsed', !v[p]);
@@ -1714,6 +2264,10 @@
     panelEls.editor.style.flex = `${v.preview ? prefs.split : 1} 1 0`;
     panelEls.preview.style.flex = `${v.editor ? 1 - prefs.split : 1} 1 0`;
     document.body.classList.toggle('preview-only', !v.editor && v.preview);
+    const noPreview = !!state.file && !state.file.kind;
+    const previewBtn = document.querySelector('.panel-toggle[data-panel="preview"]');
+    previewBtn.classList.toggle('locked', noPreview || (v.preview && visible.length === 1));
+    previewBtn.title = noPreview ? `There is no preview for ${state.file.fmt.name} files` : 'Toggle preview (Ctrl+3)';
     cm.refresh();
     if (v.preview) {
       collectAnchors();
@@ -1722,7 +2276,12 @@
   }
 
   function togglePanel(name) {
-    const visible = PANELS.filter((p) => prefs.panels[p]);
+    const shown = shownPanels();
+    const visible = PANELS.filter((p) => shown[p]);
+    if (state.file && !state.file.kind && (name === 'preview' || (name === 'editor' && shown.editor))) {
+      status(`There is no preview for ${state.file.fmt.name} files, so the editor stays open`);
+      return;
+    }
     if (prefs.panels[name] && visible.length === 1) {
       status('At least one panel must stay visible');
       const btn = document.querySelector(`.panel-toggle[data-panel="${name}"]`);
@@ -1734,7 +2293,7 @@
     prefs.panels[name] = !prefs.panels[name];
     savePrefs();
     applyPanels();
-    if (name === 'editor' && prefs.panels.editor && state.file) cm.focus();
+    if (name === 'editor' && shownPanels().editor && state.file) cm.focus();
   }
 
   document.querySelectorAll('.panel-toggle').forEach((btn) =>
@@ -1807,13 +2366,33 @@
   autosaveBox.addEventListener('change', () => {
     prefs.autosave = autosaveBox.checked;
     savePrefs();
-    if (prefs.autosave && isDirty()) save();
+    if (prefs.autosave && isDirty()) save(state.file, { quiet: true });
   });
 
   document.addEventListener(
     'keydown',
     (e) => {
+      // Kept from the editor, which would otherwise pull the focus back to itself.
+      const take = () => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
       if (e.key === 'Escape') hideMenu();
+      if (modalResolve) {
+        if (e.key === 'Escape') modalResolve(null);
+        return;
+      }
+      if (e.key === 'F3') {
+        take();
+        if (state.file) showEditor();
+        if (state.file) findBar.step(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyF') {
+        take();
+        prettify();
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
       const handlers = {
@@ -1824,15 +2403,19 @@
         pageup: () => cycleTab(-1),
         o: () => (e.shiftKey ? openFileDialog() : openProjectDialog()),
         n: () => (e.shiftKey ? newProjectDialog() : newEntry(null, false)),
+        f: () => (e.shiftKey ? openSearch() : openFind()),
+        h: () => openFind({ replace: true }),
+        g: () => state.file && (showEditor(), findBar.step(e.shiftKey ? -1 : 1)),
+        p: () => goTo.open(),
         1: () => togglePanel('tree'),
         2: () => togglePanel('editor'),
         3: () => togglePanel('preview'),
       };
       if (e.code && /^Digit[123]$/.test(e.code)) {
-        e.preventDefault();
+        take();
         handlers[e.code.slice(5)]();
       } else if (handlers[k]) {
-        e.preventDefault();
+        take();
         handlers[k]();
       }
     },
@@ -1849,7 +2432,8 @@
     if (!anyDirty()) return;
     if (await saveAll()) return;
     event.preventDefault();
-    if (await confirm('Quit without saving?', 'Your latest changes could not be saved.', 'Quit', true)) {
+    if (await confirm('Quit without saving?', 'Some changes could not be saved. Marvite keeps a copy and offers it on the next start.', 'Quit', true)) {
+      await Promise.all(state.tabs.map((t) => syncDraft(t)));
       appWindow.destroy();
     }
   });
@@ -1866,7 +2450,8 @@
     const recent = await invoke('recent_projects').catch(() => []);
     if (recent.length && launchKind !== 'dir') await openProject(recent[0].path);
     await openPaths(launch);
+    if (!state.project) offerDrafts();
   })();
 
-  window.Marvite = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs };
+  window.Marvite = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs, cm };
 })();

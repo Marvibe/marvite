@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod drafts;
 mod fsops;
 mod migrate;
+mod search;
+mod text;
 
 use fsops::{ProjectInfo, ProjectSettings, TreeListing};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -22,6 +26,8 @@ struct AppState {
     watcher: Mutex<Option<RecommendedWatcher>>,
     /// Files and folders Marvite was started with, until the UI takes them.
     launch: Mutex<Vec<String>>,
+    /// The newest project search; older ones stop when it changes.
+    search: AtomicU64,
 }
 
 impl AppState {
@@ -62,12 +68,9 @@ fn start_watcher(app: &AppHandle, root: &Path, exclude: Vec<String>) -> Option<R
 
     let app = app.clone();
     let root = root.to_path_buf();
+    let excludes = fsops::Excludes::new(&exclude);
     let relevant = move |p: &Path| {
-        let Ok(rel) = p.strip_prefix(&root) else { return false };
-        !rel.components().any(|c| {
-            let c = c.as_os_str().to_string_lossy();
-            c.starts_with('.') || exclude.iter().any(|x| *x == c)
-        })
+        search::relative(&root, p).is_some_and(|rel| !rel.ends_with(".marvite-tmp") && !excludes.covers(&rel))
     };
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
@@ -177,11 +180,11 @@ fn save_project_settings(
 }
 
 #[tauri::command]
-async fn list_tree(state: State<'_, AppState>) -> CmdResult<TreeListing> {
+async fn list_tree(state: State<'_, AppState>, doc_exts: Vec<String>) -> CmdResult<TreeListing> {
     let root = state.root()?;
     tauri::async_runtime::spawn_blocking(move || {
         let settings = fsops::load_settings(&root);
-        fsops::list_tree(&root, &settings)
+        fsops::list_tree(&root, &settings, &doc_exts)
     })
     .await
     .map_err(|e| e.to_string())
@@ -211,20 +214,92 @@ fn open_external_file(app: AppHandle, state: State<AppState>, path: String) -> C
     Ok(p.to_string_lossy().into_owned())
 }
 
+/// Reads a document. `encoding` overrides the detected one.
 #[tauri::command]
-fn read_file(state: State<AppState>, path: String) -> CmdResult<String> {
+fn read_file(state: State<AppState>, path: String, encoding: Option<String>) -> CmdResult<text::Document> {
     if let Some(p) = state.external_file(&path) {
-        return fsops::read_text(&p);
+        return fsops::read_text(&p, encoding.as_deref());
     }
-    fsops::read_file(&state.root()?, &path)
+    fsops::read_file(&state.root()?, &path, encoding.as_deref())
+}
+
+/// Saves a document in the given encoding and line endings. The error starts with "unmappable:"
+/// if the encoding can't hold a character; nothing is written then.
+#[tauri::command]
+fn write_file(
+    state: State<AppState>,
+    path: String,
+    content: String,
+    encoding: String,
+    bom: bool,
+    eol: text::Eol,
+) -> CmdResult<()> {
+    let bytes = text::encode(&content, &encoding, bom, eol)?;
+    if let Some(p) = state.external_file(&path) {
+        return fsops::write_atomic(&p, &bytes);
+    }
+    fsops::write_file(&state.root()?, &path, &bytes)
+}
+
+/// The line ending new files get when the project setting is "auto".
+#[tauri::command]
+async fn project_eol(state: State<'_, AppState>) -> CmdResult<text::Eol> {
+    let root = state.root()?;
+    tauri::async_runtime::spawn_blocking(move || search::common_eol(&root, &fsops::load_settings(&root)))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn write_file(state: State<AppState>, path: String, content: String) -> CmdResult<()> {
-    if let Some(p) = state.external_file(&path) {
-        return fsops::write_atomic(&p, &content);
-    }
-    fsops::write_file(&state.root()?, &path, &content)
+async fn list_files(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+    let root = state.root()?;
+    tauri::async_runtime::spawn_blocking(move || search::list_files(&root, &fsops::load_settings(&root)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Searches the project's files; `open` maps files with unsaved edits to their current text.
+/// Starting another search makes this one stop.
+#[tauri::command]
+async fn search_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    query: search::Query,
+    open: HashMap<String, String>,
+) -> CmdResult<search::Results> {
+    let root = state.root()?;
+    let id = state.search.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = fsops::load_settings(&root);
+        search::search(&root, &settings, &query, &open, &|| state.search.load(Ordering::SeqCst) != id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_search(state: State<AppState>) {
+    state.search.fetch_add(1, Ordering::SeqCst);
+}
+
+fn drafts_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("drafts"))
+}
+
+#[tauri::command]
+async fn save_draft(app: AppHandle, draft: drafts::Draft) -> CmdResult<()> {
+    drafts::save(&drafts_dir(&app)?, &draft)
+}
+
+#[tauri::command]
+async fn delete_draft(app: AppHandle, id: String) -> CmdResult<()> {
+    drafts::delete(&drafts_dir(&app)?, &id)
+}
+
+#[tauri::command]
+async fn list_drafts(app: AppHandle) -> CmdResult<Vec<drafts::Draft>> {
+    Ok(drafts::list(&drafts_dir(&app)?))
 }
 
 #[tauri::command]
@@ -304,6 +379,13 @@ fn main() {
             open_external_file,
             read_file,
             write_file,
+            project_eol,
+            list_files,
+            search_project,
+            cancel_search,
+            save_draft,
+            delete_draft,
+            list_drafts,
             create_file,
             create_dir,
             rename_path,
