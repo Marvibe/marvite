@@ -97,6 +97,8 @@ source editor and a live preview side by side. Built with [Tauri 2](https://taur
   order, duplicate keys and number spelling. `Ctrl+Z` undoes view edits like editor ones. While the
   text doesn't parse, the view shows the error with a link to its position and pauses editing.
   Large arrays show the first 500 entries with a button for the rest.
+- **Export** (the arrow button at the top right): a markdown document becomes one HTML file with its styles, fonts,
+  diagrams and local images inside, or a PDF. HTML files can be exported to PDF too. Exports use the light theme.
 - Light and dark themes.
 
 Try it on `examples/showcase/`.
@@ -124,11 +126,14 @@ Tests: `cargo test` covers the backend. `scripts/test-ui.sh` drives a real windo
 `sudo apt install webkit2gtk-driver xvfb` (and `xclip` for the clipboard test); no Node or Python packages. The tests use a temporary home folder, so
 your projects and settings are not touched.
 
-### AppImage
+### Packages
 
 ```bash
 scripts/build-appimage.sh                # → target/release/bundle/appimage/Marvite_<version>_amd64.AppImage
-scripts/build-appimage.sh --smoke-test   # also launches it for 8 seconds to check it starts
+                                         #   target/release/bundle/deb/Marvite_<version>_amd64.deb
+scripts/build-appimage.sh --only deb     # just one of them: deb or appimage
+scripts/build-appimage.sh --smoke-test   # also launches the AppImage for 8 seconds to check it starts
+sudo apt install ./target/release/bundle/deb/Marvite_*_amd64.deb
 ```
 
 The script needs no sudo. It uses the system WebKitGTK dev packages if present, otherwise builds the
@@ -136,6 +141,10 @@ local sysroot (as above). It installs `tauri-cli` 2.x with `cargo install` if it
 downloads linuxdeploy into the build folder on the first run (network required). The AppImage bundles
 WebKitGTK and runs on similar or newer distros. Running an AppImage needs FUSE (`libfuse2`), or
 `APPIMAGE_EXTRACT_AND_RUN=1`. Add `--verbose` to see full linuxdeploy output.
+
+The `.deb` is much smaller because it uses the system's WebKitGTK, and it adds Marvite to the applications menu and to the file
+manager's "Open with" list for markdown, JSON, text and code files. It doesn't register for each code format by name,
+so your default apps for those stay as they are. A file opened while Marvite runs goes to the open window.
 
 ### Troubleshooting
 
@@ -165,6 +174,8 @@ src-tauri/          Rust backend (Tauri app)
   src/drafts.rs     copies of unsaved edits for crash recovery
   src/images.rs     storing pasted and dropped images
   src/spell.rs      spell checking
+  src/pdf.rs        prints an exported page to a PDF file
+  marvite.desktop   launcher entry of the packages
   dictionaries/     the bundled US English dictionary, with its license
   icons/            app icon: icon.svg is the editable source. The PNGs listed in tauri.conf.json
                     (16–512 px) go to usr/share/icons/hicolor/<size>/apps/marvite.png in the
@@ -181,6 +192,7 @@ ui/                 frontend, served as-is (no Node/npm build step)
   spell.js          marks misspelled words
   schema.js         JSON Schema checks
   render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering
+  export.js         a markdown document as one HTML file
   json-view.js      JSON parser/serializer that preserves formatting, and the Tree/Grid editor
   vendor/           pinned third-party libraries
 examples/showcase/  sample project

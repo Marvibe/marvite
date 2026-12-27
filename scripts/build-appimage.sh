@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Builds Marvite in release mode and packages it as an AppImage.
+# Builds Marvite in release mode and packages it as an AppImage and a .deb.
 #
 # Needs no sudo: if the WebKitGTK/GTK dev packages are missing it builds a user-local sysroot
 # (scripts/fetch-dev-libs.sh), and installs the Tauri CLI with `cargo install` if needed.
 # Tauri downloads linuxdeploy and its GTK plugin into ~/.cache/tauri on the first run.
 #
-# Usage: scripts/build-appimage.sh [--smoke-test] [--verbose]
+# Usage: scripts/build-appimage.sh [--only appimage|deb] [--smoke-test] [--verbose]
+#   --only KIND    build just that package
 #   --smoke-test   launch the built AppImage for a few seconds and fail if it crashes
 #   --verbose      show full cargo/linuxdeploy output
 set -euo pipefail
@@ -14,13 +15,19 @@ ROOT="$PWD"
 
 SMOKE=0
 VERBOSE=()
-for arg in "$@"; do
-  case "$arg" in
+BUNDLES=appimage,deb
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --only)
+      case "${2:-}" in appimage | deb) BUNDLES="$2" ;; *) echo "--only needs appimage or deb" >&2; exit 2 ;; esac
+      shift
+      ;;
     --smoke-test) SMOKE=1 ;;
     --verbose) VERBOSE=(--verbose) ;;
     -h | --help) sed -n '2,11p' "$0"; exit 0 ;;
-    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -72,15 +79,22 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 # linuxdeploy's bundled strip can't read the .relr.dyn sections of newer distro libraries.
 export NO_STRIP=1
 
-BUNDLE_DIR="$ROOT/target/release/bundle/appimage"
+BUNDLE_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/release/bundle"
 # A leftover AppDir from an interrupted run makes linuxdeploy's GTK plugin fail.
-rm -rf "$BUNDLE_DIR"/*.AppDir
+rm -rf "$BUNDLE_DIR"/appimage/*.AppDir
 
-log "Building release binary and AppImage"
-cargo tauri build --bundles appimage "${VERBOSE[@]}"
+log "Building release binary and packages: $BUNDLES"
+cargo tauri build --bundles "$BUNDLES" "${VERBOSE[@]}"
 
-APPIMAGE="$(ls -t "$BUNDLE_DIR"/*.AppImage 2>/dev/null | head -1 || true)"
-[ -n "$APPIMAGE" ] || die "no AppImage produced in $BUNDLE_DIR"
+if [[ $BUNDLES == *deb* ]]; then
+  DEB="$(ls -t "$BUNDLE_DIR"/deb/*.deb 2>/dev/null | head -1 || true)"
+  [ -n "$DEB" ] || die "no .deb produced in $BUNDLE_DIR/deb"
+  log "Debian package: $DEB ($(du -h "$DEB" | cut -f1)). Install it with: sudo apt install '$DEB'"
+fi
+[[ $BUNDLES == *appimage* ]] || exit 0
+
+APPIMAGE="$(ls -t "$BUNDLE_DIR"/appimage/*.AppImage 2>/dev/null | head -1 || true)"
+[ -n "$APPIMAGE" ] || die "no AppImage produced in $BUNDLE_DIR/appimage"
 chmod +x "$APPIMAGE"
 log "AppImage: $APPIMAGE ($(du -h "$APPIMAGE" | cut -f1))"
 

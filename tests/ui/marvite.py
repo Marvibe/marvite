@@ -37,13 +37,17 @@ class App:
         )
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             env["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"] = "1"
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
-        self.driver = subprocess.Popen(
-            ["WebKitWebDriver", f"--port={self.port}"], env=env, stdout=subprocess.DEVNULL, start_new_session=True
-        )
-        self._wait_for_driver()
+        # Another test run may take the free port first; the driver exits then.
+        for _ in range(5):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.port = s.getsockname()[1]
+            self.driver = subprocess.Popen(
+                ["WebKitWebDriver", f"--port={self.port}"], env=env, stdout=subprocess.DEVNULL, start_new_session=True
+            )
+            self._wait_for_driver()
+            if self.driver.poll() is None:
+                break
         options = {"binary": BINARY, "args": [str(a) for a in args]}
         caps = {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": options}}}
         self.session = self._call("POST", "/session", caps)["sessionId"]

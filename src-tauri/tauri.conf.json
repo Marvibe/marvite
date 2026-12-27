@@ -18,7 +18,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' asset: http://asset.localhost; img-src 'self' data: blob: asset: http://asset.localhost https:; font-src 'self' data: asset: http://asset.localhost; media-src 'self' data: asset: http://asset.localhost; connect-src ipc: http://ipc.localhost",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' asset: http://asset.localhost; img-src 'self' data: blob: asset: http://asset.localhost https:; font-src 'self' data: asset: http://asset.localhost; media-src 'self' data: asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": []
@@ -29,7 +29,8 @@
     "active": true,
     "targets": "all",
     "category": "Productivity",
-    "shortDescription": "Markdown editor with live preview",
+    "shortDescription": "Markdown and code editor with live preview",
+    "longDescription": "Writes markdown with a live preview, diagrams and math, views and edits JSON, and opens code and text files with syntax colors. Searches whole projects and exports to HTML and PDF.",
     "fileAssociations": [
       {
         "name": "Markdown document",
@@ -42,6 +43,13 @@
         "ext": ["json"],
         "mimeType": "application/json",
         "role": "Editor"
+      },
+      {
+        "name": "Text or code file",
+        "ext": ["txt", "text", "log", "html", "htm", "xml", "php", "phtml", "js", "mjs", "cjs", "jsx", "ts", "tsx", "css", "scss", "less", "yml", "yaml", "py", "sh", "rs", "c", "h", "cpp", "hpp", "cs", "java", "kt"],
+        "mimeType": "text/plain",
+        "role": "Editor",
+        "rank": "Alternate"
       }
     ],
     "icon": [
@@ -55,6 +63,13 @@
     ],
     "linux": {
       "appimage": {
+        "files": {
+          "/usr/share/icons/hicolor/scalable/apps/marvite.svg": "icons/icon.svg"
+        }
+      },
+      "deb": {
+        "section": "editors",
+        "desktopTemplate": "marvite.desktop",
         "files": {
           "/usr/share/icons/hicolor/scalable/apps/marvite.svg": "icons/icon.svg"
         }

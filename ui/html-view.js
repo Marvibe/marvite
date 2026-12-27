@@ -17,6 +17,7 @@
    * opts.resolve(relative) → a URL the app can load, for files next to the page
    * opts.read(relative)    → promise of a neighbouring text file's content
    * opts.onLink(href)      → a link in the page was clicked
+   * opts.keepLinks         leaves the page's links as they are
    */
   function create(host, opts) {
     host.innerHTML = '<div class="hv-notice hidden" role="note"></div><iframe class="hv-frame" sandbox="allow-same-origin" title="HTML preview"></iframe>';
@@ -90,7 +91,7 @@
         el.replaceWith(style);
       }
       const found = [];
-      for (const el of doc.querySelectorAll('a, area')) {
+      for (const el of opts.keepLinks ? [] : doc.querySelectorAll('a, area')) {
         const href = el.getAttribute('href') ?? el.getAttribute('xlink:href');
         el.removeAttribute('xlink:href');
         el.removeAttribute('target');
@@ -148,7 +149,7 @@
       frame.srcdoc = '';
     }
 
-    return { update, clear };
+    return { update, clear, build };
   }
 
   window.MarviteHtml = { create };

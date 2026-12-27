@@ -1359,6 +1359,7 @@
     previewEl.classList.toggle('hidden', kind !== 'markdown');
     jsonHost.classList.toggle('hidden', kind !== 'json');
     htmlHost.classList.toggle('hidden', kind !== 'html');
+    $('#export-btn').classList.toggle('hidden', !exportsFor(state.file).length);
     if (kind !== 'html') htmlView.clear();
     previewPane.scrollTop = 0;
   }
@@ -1415,6 +1416,64 @@
     resolve: (rel) => TAURI.core.convertFileSrc(pageFile(rel)),
     read: async (rel) => (await invoke('read_file', { path: pageFile(rel) })).text,
     onLink: (href) => openLink(href, pageFile),
+  });
+
+  // ---------- export ----------
+  const fileUrl = (path) => 'file://' + path.split('/').map(encodeURIComponent).join('/');
+  // Builds pages for printing; its own frame is never shown.
+  const printView = window.MarviteHtml.create(document.createElement('div'), {
+    resolve: (rel) => fileUrl(pageFile(rel)),
+    read: async (rel) => (await invoke('read_file', { path: pageFile(rel) })).text,
+    keepLinks: true,
+  });
+  const EXPORTS = {
+    html: { label: 'Export to HTML…', name: 'HTML page', from: ['markdown'] },
+    pdf: { label: 'Export to PDF…', name: 'PDF document', from: ['markdown', 'html'] },
+  };
+  const exportsFor = (tab) => Object.keys(EXPORTS).filter((type) => tab && EXPORTS[type].from.includes(tab.kind));
+
+  /** Writes the open document, unsaved edits included, to `target` as `type` ('html' or 'pdf'). */
+  async function exportTo(type, target) {
+    const { path: doc, kind } = state.file;
+    status(`Exporting to ${basename(target)}…`);
+    const text = cm.getValue();
+    const out =
+      kind === 'html'
+        ? { ...(await printView.build(text)), missing: [], web: [] }
+        : await window.MarviteExport.markdown(text, {
+            title: basename(doc).replace(/\.[^.]+$/, ''),
+            path: (link) => resolvePath(dirname(doc), localPath(link)),
+            read: (path) => invoke('read_asset', { path }),
+          });
+    if (type === 'pdf') await invoke('export_pdf', { path: target, html: out.html, doc });
+    else await invoke('export_html', { path: target, html: out.html });
+    const files = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+    const notes = [];
+    if (out.missing.length) notes.push(`${files(out.missing.length, 'image')} could not be found: ${out.missing.join(', ')}`);
+    if (out.web.length && type === 'html') notes.push(`${files(out.web.length, 'image')} from the web still ${out.web.length === 1 ? 'needs' : 'need'} a connection`);
+    status(`Exported to ${shortPath(target)}${notes.length ? `. ${notes.join('. ')}` : ''}`, out.missing.length > 0);
+  }
+
+  async function exportDialog(type) {
+    const { name } = EXPORTS[type];
+    try {
+      let target = await invoke('plugin:dialog|save', {
+        options: { title: EXPORTS[type].label.replace('…', ''), defaultPath: state.file.path.replace(/(\.[^./\\]+)?$/, `.${type}`), filters: [{ name, extensions: [type] }] },
+      });
+      if (!target) return;
+      if (!/\.[^./\\]+$/.test(target)) {
+        // The dialog only asked about the name without the extension.
+        target += `.${type}`;
+        if ((await invoke('path_kind', { path: target })) !== 'missing' && !(await confirm('Replace file?', `${basename(target)} already exists.`, 'Replace', true))) return;
+      }
+      await exportTo(type, target);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  $('#export-btn').addEventListener('click', () => {
+    const r = $('#export-btn').getBoundingClientRect();
+    showMenu(r.left, r.bottom + 6, exportsFor(state.file).map((type) => ({ label: EXPORTS[type].label, action: () => exportDialog(type) })));
   });
 
   // ---------- JSON schemas ----------
@@ -2907,5 +2966,5 @@
     if (!state.project) offerDrafts();
   })();
 
-  window.Marvite = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs, cm, handleDrop };
+  window.Marvite = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs, cm, handleDrop, exportTo };
 })();

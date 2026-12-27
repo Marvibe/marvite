@@ -4,6 +4,8 @@ mod drafts;
 mod fsops;
 mod images;
 mod migrate;
+#[cfg(target_os = "linux")]
+mod pdf;
 mod search;
 mod spell;
 mod text;
@@ -407,6 +409,39 @@ fn import_image(app: AppHandle, state: State<AppState>, doc: String, source: Str
     images::import(&dir, root.as_deref(), &folder, &source).map(|p| show_image(&app, p))
 }
 
+/// The bytes of a file the preview may show, to put them into an exported page.
+#[tauri::command]
+async fn read_asset(app: AppHandle, path: String) -> CmdResult<tauri::ipc::Response> {
+    if !app.asset_protocol_scope().is_allowed(&path) {
+        return Err(format!("{path} is outside the project"));
+    }
+    std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| format!("{path}: {e}"))
+}
+
+#[tauri::command]
+async fn export_html(path: String, html: String) -> CmdResult<()> {
+    fsops::write_atomic(Path::new(&path), html.as_bytes())
+}
+
+/// Prints a page to a PDF file. `doc` is the document it was made from, which its links are relative to.
+#[tauri::command]
+async fn export_pdf(app: AppHandle, path: String, html: String, doc: String) -> CmdResult<()> {
+    #[cfg(target_os = "linux")]
+    return tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = mpsc::channel();
+        app.run_on_main_thread(move || pdf::export(&html, Path::new(&doc), Path::new(&path), tx))
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(Duration::from_secs(180)).map_err(|_| "Creating the PDF took too long".to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, path, html, doc);
+        Err("PDF export only works on Linux so far".into())
+    }
+}
+
 #[tauri::command]
 async fn spell_languages() -> spell::Languages {
     spell::languages()
@@ -543,6 +578,9 @@ fn main() {
             save_image,
             paste_images,
             import_image,
+            read_asset,
+            export_html,
+            export_pdf,
             spell_languages,
             spell_check,
             spell_suggest,

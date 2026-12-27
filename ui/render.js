@@ -152,6 +152,14 @@
     return defaultFence(tokens, idx, options, env, self);
   };
 
+  const mermaidConfig = (theme) => ({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme,
+    fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--doc-font').trim() || 'sans-serif',
+    gantt: { useWidth: 780, barHeight: 22, fontSize: 12 },
+  });
+
   let mermaidTheme = null;
   let mermaidSeq = 0;
   const mermaidCache = new Map();
@@ -162,13 +170,7 @@
     if (theme === mermaidTheme) return;
     mermaidTheme = theme;
     mermaidCache.clear();
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme,
-      fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--doc-font').trim() || 'sans-serif',
-      gantt: { useWidth: 780, barHeight: 22, fontSize: 12 },
-    });
+    mermaid.initialize(mermaidConfig(theme));
   }
 
   function setSvg(block, html) {
@@ -244,6 +246,28 @@
     }
   }
 
+  /** Draws every diagram in `root` with light colors, whatever the app's theme is. */
+  async function drawMermaid(root, sources) {
+    for (const block of root.querySelectorAll('.mermaid-block')) {
+      const id = `mmd-${++mermaidSeq}`;
+      const job = mermaidQueue.then(async () => {
+        mermaid.initialize(mermaidConfig('default'));
+        try {
+          return await mermaid.render(id, sources[+block.dataset.mermaid]);
+        } finally {
+          mermaid.initialize(mermaidConfig(mermaidTheme));
+        }
+      });
+      mermaidQueue = job.catch(() => {});
+      try {
+        setSvg(block, (await job).svg);
+      } catch (e) {
+        block.innerHTML = `<pre class="render-error">Mermaid: ${escapeHtml(String(e.message || e))}</pre>`;
+        document.querySelectorAll(`#d${id}, #${id}`).forEach((n) => n.remove());
+      }
+    }
+  }
+
   /** Returns sanitized HTML plus the Mermaid sources referenced by `data-mermaid` indexes. */
   function toHtml(source) {
     const env = { mermaid: [] };
@@ -251,5 +275,5 @@
     return { html, mermaid: env.mermaid };
   }
 
-  window.MarviteRender = { toHtml, renderMermaid, showStaleMermaid, setTheme, escapeHtml };
+  window.MarviteRender = { toHtml, renderMermaid, drawMermaid, showStaleMermaid, setTheme, escapeHtml };
 })();

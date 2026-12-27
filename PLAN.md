@@ -38,7 +38,8 @@
 2. Find and replace, search in all files, Go to file, excluded folders.
 3. Crash recovery and UI tests in a real window.
 4. Pasted and dropped images, formatting shortcuts, table editor, spell check, JSON format, minify and schemas, line numbers.
+5. Export to HTML and PDF, `.deb` package, opening files from the file manager.
 
 ## Later
 
-Export to HTML/PDF, PlantUML (needs server or Java).
+Public release under MIT, PlantUML (needs server or Java).
