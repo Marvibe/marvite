@@ -1,5 +1,12 @@
 # Marvite
 
+![Status: alpha](https://img.shields.io/badge/status-alpha-orange)
+[![Latest release](https://img.shields.io/github/v/release/Marvibe/marvite?include_prereleases&label=release)](https://github.com/Marvibe/marvite/releases)
+[![Tests](https://img.shields.io/github/actions/workflow/status/Marvibe/marvite/test.yml?branch=master&label=tests)](https://github.com/Marvibe/marvite/actions/workflows/test.yml)
+[![Build](https://img.shields.io/github/actions/workflow/status/Marvibe/marvite/release.yml?label=build)](https://github.com/Marvibe/marvite/actions/workflows/release.yml)
+[![License: GPL-3.0 or later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
+[![Buy me a coffee](https://img.shields.io/badge/buy_me_a_coffee-support-ffdd00?logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/marvite)
+
 A free desktop editor for Linux that puts your files, your text and a live preview side by side. Write markdown with
 diagrams and math, edit JSON as a tree or a table, and open the code files that live next to them.
 
@@ -68,6 +75,12 @@ layout and open tabs, and leaves the originals in place. When a project opens, i
 
 Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and package
 Marvite, and [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
+
+## Support Marvite
+
+Marvite is free, and every feature is there for everyone. If it makes your day a little easier, you can
+[buy me a coffee](https://buymeacoffee.com/marvite). It helps cover costs like the domain and gives me more time for fixes,
+new features and the docs. Ideas and bug reports help just as much.
 
 ## License
 
