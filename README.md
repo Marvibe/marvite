@@ -44,6 +44,19 @@ source editor and a live preview side by side. Built with [Tauri 2](https://taur
   opens a file through a dialog.
 - **Editor**: CodeMirror with GFM highlighting, list continuation, `Ctrl+S` to save,
   optional autosave; unsaved edits in every tab are saved when you close the window.
+- **Line numbers**: a switch in the status bar and in the editor's right-click menu, remembered separately for text
+  and for code.
+- **Formatting** in markdown: `Ctrl+B` bold, `Ctrl+I` italic, `Ctrl+E` code, `Ctrl+K` link, `Ctrl+Alt+1` to `6`
+  headings (`0` for none). The same key takes the formatting off again. All of it is also under Format in the status bar.
+- **Markdown tables**: insert one from the Format menu. `Tab` and `Shift+Tab` move between cells and line the columns up,
+  `Enter` goes to the next row, and in an empty last row it leaves the table. The Table menu in the status bar inserts, moves,
+  deletes and aligns rows and columns.
+- **Images**: paste a screenshot or a copied image file, or drop image files on the window. They are stored in `images/` next
+  to the document (Project settings has another folder if you prefer) and linked at the cursor. Images that are in the
+  project already are linked where they are.
+- **Spell check** for markdown and plain text, leaving out code and addresses. Right-click a marked word for suggestions or to
+  add it to your dictionary. US English is included, and other languages come from the Hunspell dictionaries installed on
+  the computer (`/usr/share/hunspell`, or `~/.local/share/hunspell` without administrator rights).
 - **Code and text files**: XML, PHP, JavaScript, JSX, TypeScript, HTML, CSS, YAML, Python, shell, Rust, C and its
   relatives, plain text and more open with highlighting, line numbers and the indentation the file already uses.
   Any other text file opens as plain text. Files without a preview give the editor the whole width.
@@ -76,6 +89,10 @@ source editor and a live preview side by side. Built with [Tauri 2](https://taur
     column header to rename the key in every row, drag rows to reorder, and open nested values
     (`{3}`, `[5]`) with the breadcrumb leading back.
 
+  **Format** puts every item on its own line and **Minify** removes all spaces. **Schema** checks the file against a JSON
+  Schema (drafts 4 to 2020-12) and lists the problems with their lines. The schema is the one the file names in
+  `$schema`, or one you choose from the project. Only local schemas are used; nothing is downloaded.
+
   Edits in the view rewrite only what changed, so the rest of the file keeps its formatting, key
   order, duplicate keys and number spelling. `Ctrl+Z` undoes view edits like editor ones. While the
   text doesn't parse, the view shows the error with a link to its position and pauses editing.
@@ -104,7 +121,7 @@ scripts/run.sh               # or: scripts/run.sh --release
 ```
 
 Tests: `cargo test` covers the backend. `scripts/test-ui.sh` drives a real window on an invisible display and needs
-`sudo apt install webkit2gtk-driver xvfb`; no Node or Python packages. The tests use a temporary home folder, so
+`sudo apt install webkit2gtk-driver xvfb` (and `xclip` for the clipboard test); no Node or Python packages. The tests use a temporary home folder, so
 your projects and settings are not touched.
 
 ### AppImage
@@ -146,6 +163,9 @@ src-tauri/          Rust backend (Tauri app)
   src/text.rs       encodings and line endings
   src/search.rs     search in all files, file list
   src/drafts.rs     copies of unsaved edits for crash recovery
+  src/images.rs     storing pasted and dropped images
+  src/spell.rs      spell checking
+  dictionaries/     the bundled US English dictionary, with its license
   icons/            app icon: icon.svg is the editable source. The PNGs listed in tauri.conf.json
                     (16–512 px) go to usr/share/icons/hicolor/<size>/apps/marvite.png in the
                     AppImage and icon.svg to hicolor/scalable; icon.png is also the window icon.
@@ -157,6 +177,9 @@ ui/                 frontend, served as-is (no Node/npm build step)
   find.js           find and replace bar
   search.js         search view and Go to file
   html-view.js      HTML preview with scripts off
+  markdown-edit.js  formatting commands and the table editor
+  spell.js          marks misspelled words
+  schema.js         JSON Schema checks
   render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering
   json-view.js      JSON parser/serializer that preserves formatting, and the Tree/Grid editor
   vendor/           pinned third-party libraries
@@ -166,4 +189,4 @@ tests/ui/           UI tests (Python standard library + WebKitWebDriver)
 
 Vendored libraries: CodeMirror 5.65, markdown-it 15, markdown-it-task-lists 2, DOMPurify 3,
 highlight.js 11, KaTeX 0.19, Mermaid 11.17, Prettier 3.10 with its PHP 0.26 and XML 3.4 plugins (licenses in
-`ui/vendor/prettier/`).
+`ui/vendor/prettier/`), @cfworker/json-schema 4.2.

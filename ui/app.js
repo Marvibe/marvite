@@ -6,6 +6,7 @@
   const appWindow = TAURI.window.getCurrentWindow();
   const R = window.MarviteRender;
   const F = window.MarviteFormats;
+  const MD = window.MarviteMarkdown;
   const $ = (sel) => document.querySelector(sel);
 
   const PANELS = ['tree', 'editor', 'preview'];
@@ -27,6 +28,12 @@
     autosave: false,
     jsonMode: 'tree',
     sideView: 'files',
+    // Line numbers, for prose and for code.
+    numbersInText: false,
+    numbersInCode: true,
+    spelling: true,
+    // Dictionaries to use; null for those that fit the system's language.
+    spellingLanguages: null,
   };
   const prefs = (() => {
     try {
@@ -123,7 +130,7 @@
         continue;
       }
       const btn = document.createElement('button');
-      btn.className = 'menu-item' + (item.danger ? ' danger' : '');
+      btn.className = 'menu-item' + (item.danger ? ' danger' : '') + (item.checked ? ' checked' : '');
       btn.textContent = item.label;
       if (item.hint) {
         const hint = document.createElement('span');
@@ -143,6 +150,8 @@
     menuEl.style.left = Math.min(x, window.innerWidth - r.width - 6) + 'px';
     menuEl.style.top = Math.max(6, Math.min(y, window.innerHeight - r.height - 6)) + 'px';
   }
+  // Keeps the caret and selection in the editor while choosing.
+  menuEl.addEventListener('mousedown', (e) => e.preventDefault());
   const hideMenu = () => menuEl.classList.add('hidden');
   document.addEventListener('mousedown', (e) => {
     if (!menuEl.contains(e.target)) hideMenu();
@@ -320,6 +329,8 @@
   }
 
   // ---------- editor ----------
+  const isMarkdownOpen = () => !!state.file && state.file.kind === 'markdown';
+
   const cm = CodeMirror($('#editor-host'), {
     mode: F.forPath('.md').mode,
     lineWrapping: true,
@@ -328,14 +339,20 @@
     tabSize: 4,
     indentWithTabs: false,
     inputStyle: 'contenteditable',
-    spellcheck: true,
+    // The app checks spelling itself; see spell.js.
+    spellcheck: false,
     extraKeys: {
-      Enter: 'newlineAndIndentContinueMarkdownList',
+      Enter: (ed) => {
+        if (!(isMarkdownOpen() && MD.nextRow(ed))) ed.execCommand('newlineAndIndentContinueMarkdownList');
+      },
       Tab: (ed) => {
+        if (isMarkdownOpen() && MD.nextCell(ed, 1)) return;
         if (ed.somethingSelected()) ed.indentSelection('add');
         else ed.replaceSelection(ed.getOption('indentWithTabs') ? '\t' : ' '.repeat(ed.getOption('indentUnit')));
       },
-      'Shift-Tab': 'indentLess',
+      'Shift-Tab': (ed) => {
+        if (!(isMarkdownOpen() && MD.nextCell(ed, -1))) ed.execCommand('indentLess');
+      },
     },
   });
 
@@ -649,8 +666,7 @@
       tab.docFmt = tab.fmt;
     }
     const code = !tab.fmt.prose;
-    cm.setOption('spellcheck', !code);
-    cm.setOption('lineNumbers', code);
+    applyLineNumbers();
     // One endless line, as in minified JSON, is unreadable without wrapping.
     cm.setOption('lineWrapping', !code || tab.kind === 'json');
     cm.setOption('indentUnit', tab.indent.unit);
@@ -660,6 +676,289 @@
     if (tab.kind === 'json') jsonView.load(tab.doc.getValue());
     applyPanels();
     updateFormatStatus();
+  }
+
+  // ---------- line numbers ----------
+  const numbersBox = $('#line-numbers-toggle');
+  const numbersPref = () => (state.file && !state.file.fmt.prose ? 'numbersInCode' : 'numbersInText');
+
+  function applyLineNumbers() {
+    numbersBox.checked = prefs[numbersPref()];
+    cm.setOption('lineNumbers', numbersBox.checked);
+  }
+  function toggleLineNumbers() {
+    prefs[numbersPref()] = !prefs[numbersPref()];
+    savePrefs();
+    applyLineNumbers();
+  }
+  numbersBox.addEventListener('change', toggleLineNumbers);
+
+  // ---------- spelling ----------
+  let spellLanguages = { available: [], default: [] };
+  const usedLanguages = () => (prefs.spellingLanguages || spellLanguages.default).filter((l) => spellLanguages.available.includes(l));
+  const canSpell = () => !!state.file && !!state.file.fmt.prose;
+  const spell = window.MarviteSpell.create(cm, {
+    enabled: () => prefs.spelling && canSpell() && usedLanguages().length > 0,
+    check: (words) => invoke('spell_check', { languages: usedLanguages(), words }),
+  });
+  const resetSpelling = () => {
+    spell.reset(state.tabs.map((t) => t.doc));
+    updateSpellStatus();
+  };
+  invoke('spell_languages')
+    .then((found) => {
+      spellLanguages = found;
+      resetSpelling();
+    })
+    .catch(fail);
+
+  function languageName(id) {
+    try {
+      return new Intl.DisplayNames(['en'], { type: 'language' }).of(id.replace(/_/g, '-')) || id;
+    } catch (_) {
+      return id;
+    }
+  }
+
+  function updateSpellStatus() {
+    const btn = $('#status-spelling');
+    btn.classList.toggle('hidden', !canSpell());
+    btn.textContent = prefs.spelling && usedLanguages().length ? 'Spelling: ' + usedLanguages().map((l) => l.split('_')[0]).join(', ') : 'Spelling: off';
+  }
+
+  function setSpelling(on, languages = prefs.spellingLanguages) {
+    prefs.spelling = on;
+    prefs.spellingLanguages = languages;
+    savePrefs();
+    resetSpelling();
+  }
+
+  function spellingMenu() {
+    const used = usedLanguages();
+    const r = $('#status-spelling').getBoundingClientRect();
+    showMenu(r.left, r.top - 8, [
+      { label: 'Check spelling', checked: prefs.spelling, action: () => setSpelling(!prefs.spelling) },
+      '-',
+      ...spellLanguages.available.map((l) => ({
+        label: languageName(l),
+        hint: l,
+        checked: used.includes(l),
+        action: () => {
+          const next = used.includes(l) ? used.filter((x) => x !== l) : [...used, l];
+          setSpelling(next.length > 0, next.length ? next : null);
+        },
+      })),
+      '-',
+      {
+        label: 'Get more languages…',
+        action: () =>
+          openModal({
+            title: 'More languages',
+            text: 'Marvite uses the Hunspell dictionaries installed on this computer. On Ubuntu and Debian, install the package for your language, such as hunspell-uk or hunspell-de-de, and restart Marvite.\n\nWithout administrator rights, put a dictionary’s .aff and .dic files in ~/.local/share/hunspell.',
+          }),
+      },
+    ]);
+  }
+  $('#status-spelling').addEventListener('click', spellingMenu);
+
+  /** Menu entries for the misspelled word at a position, if there is one. */
+  async function spellingItems(pos) {
+    const at = spell.wordAt(pos);
+    if (!at) return [];
+    const found = await invoke('spell_suggest', { languages: usedLanguages(), word: at.word }).catch(() => []);
+    const items = found.map((s) => ({ label: s, action: () => cm.replaceRange(s, at.from, at.to, '+spell') }));
+    if (!items.length) items.push({ label: 'No suggestions', disabled: true, action() {} });
+    items.push({
+      label: `Add “${at.word}” to dictionary`,
+      action: () => invoke('spell_add', { word: at.word }).then(resetSpelling, fail),
+    });
+    return [...items, '-'];
+  }
+
+  // ---------- formatting and tables ----------
+  const FORMATS = [
+    { label: 'Bold', hint: 'Ctrl+B', key: 'b', run: () => MD.toggleMark(cm, '**') },
+    { label: 'Italic', hint: 'Ctrl+I', key: 'i', run: () => MD.toggleMark(cm, '*') },
+    { label: 'Code', hint: 'Ctrl+E', key: 'e', run: () => MD.toggleCode(cm) },
+    { label: 'Link', hint: 'Ctrl+K', key: 'k', run: () => MD.insertLink(cm) },
+  ];
+
+  const thenFocus = (run) => () => {
+    showEditor();
+    run();
+    cm.focus();
+  };
+
+  function formatMenu(x, y) {
+    showMenu(x, y, [
+      ...FORMATS.map((f) => ({ label: f.label, hint: f.hint, action: thenFocus(f.run) })),
+      '-',
+      ...[1, 2, 3].map((n) => ({ label: `Heading ${n}`, hint: `Ctrl+Alt+${n}`, action: thenFocus(() => MD.setHeading(cm, n)) })),
+      { label: 'No heading', hint: 'Ctrl+Alt+0', action: thenFocus(() => MD.setHeading(cm, 0)) },
+      '-',
+      { label: 'Insert table…', action: insertTableDialog },
+      { label: 'Insert image…', action: insertImageDialog },
+    ]);
+  }
+
+  function tableMenu(x, y) {
+    const table = MD.tableAt(cm, cm.getCursor());
+    if (!table) return;
+    const items = MD.TABLE_GROUPS.flatMap((group) => [
+      '-',
+      ...group.map((id) => {
+        const c = MD.TABLE_COMMANDS[id];
+        return { label: c.label, checked: !!c.on && c.on(table), disabled: !!c.can && !c.can(table), action: thenFocus(() => MD.runTable(cm, id)) };
+      }),
+    ]);
+    showMenu(x, y, items.slice(1));
+  }
+
+  async function insertTableDialog() {
+    const res = await openModal({
+      title: 'Insert table',
+      text: 'In a table, Tab goes to the next cell and Enter to the next row.',
+      fields: [
+        { id: 'columns', label: 'Columns', value: '3' },
+        { id: 'rows', label: 'Rows below the header', value: '2' },
+      ],
+      okLabel: 'Insert',
+    });
+    if (!res || !isMarkdownOpen()) return;
+    const number = (text, most, otherwise) => Math.min(most, Math.max(1, parseInt(text, 10) || otherwise));
+    thenFocus(() => MD.insertTable(cm, number(res.columns, 30, 3), number(res.rows, 200, 2)))();
+  }
+
+  function updateTableStatus() {
+    $('#status-table').classList.toggle('hidden', !isMarkdownOpen() || !MD.tableAt(cm, cm.getCursor()));
+  }
+  const above = (id, menu) => $(id).addEventListener('click', () => {
+    const r = $(id).getBoundingClientRect();
+    menu(r.left, r.top - 8);
+  });
+  above('#status-table', tableMenu);
+  above('#status-markdown', formatMenu);
+
+  /** The editor's right-click menu. */
+  cm.getWrapperElement().addEventListener(
+    'contextmenu',
+    async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!state.file) return;
+      const { clientX: x, clientY: y } = e;
+      const pos = cm.coordsChar({ left: x, top: y }, 'window');
+      const inSelection = cm.listSelections().some((s) => CodeMirror.cmpPos(s.from(), pos) <= 0 && CodeMirror.cmpPos(pos, s.to()) <= 0);
+      cm.focus();
+      if (!inSelection || !cm.somethingSelected()) cm.setCursor(pos);
+      const selected = cm.somethingSelected();
+      const items = await spellingItems(pos);
+      const command = (name) => () => {
+        cm.focus();
+        invoke('edit_command', { name }).catch(fail);
+      };
+      showMenu(x, y, [
+        ...items,
+        { label: 'Cut', hint: 'Ctrl+X', disabled: !selected, action: command('Cut') },
+        { label: 'Copy', hint: 'Ctrl+C', disabled: !selected, action: command('Copy') },
+        { label: 'Paste', hint: 'Ctrl+V', action: command('Paste') },
+        { label: 'Select all', hint: 'Ctrl+A', action: thenFocus(() => cm.execCommand('selectAll')) },
+        '-',
+        ...(isMarkdownOpen() ? [{ label: 'Format…', action: () => formatMenu(x, y) }] : []),
+        ...(isMarkdownOpen() && MD.tableAt(cm, cm.getCursor()) ? [{ label: 'Table…', action: () => tableMenu(x, y) }] : []),
+        ...(state.file.fmt.prettier ? [{ label: 'Prettify', hint: 'Alt+Shift+F', action: prettify }] : []),
+        { label: 'Line numbers', checked: numbersBox.checked, action: toggleLineNumbers },
+      ]);
+    },
+    true
+  );
+
+  // ---------- images ----------
+  const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
+  const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/avif': 'avif' };
+  const takesImages = () => !!state.file && (state.file.kind === 'markdown' || state.file.kind === 'html');
+
+  /** `path` as a link from a file in `dir`. */
+  function linkTo(dir, path) {
+    const from = dir.split(/[\\/]/).filter(Boolean);
+    const to = path.split(/[\\/]/).filter(Boolean);
+    let same = 0;
+    while (same < from.length && same < to.length - 1 && from[same] === to[same]) same++;
+    const escape = (part) => part.replace(/[\s%#?()<>"]/g, (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+    return [...from.slice(same).map(() => '..'), ...to.slice(same).map(escape)].join('/');
+  }
+
+  /** Stores images with the functions in `store` (doc path → promise of one or more paths) and links them where `pos` was. */
+  async function insertImages(store, pos) {
+    const tab = state.file;
+    const spot = tab.doc.setBookmark(pos || tab.doc.getCursor());
+    const paths = [];
+    for (const image of store) {
+      try {
+        paths.push(...[].concat(await image(tab.path)));
+      } catch (e) {
+        fail(`The image was not added: ${e}`);
+      }
+    }
+    const at = spot.find();
+    spot.clear();
+    if (!paths.length || !at || !state.tabs.includes(tab)) return;
+    if (!pos) tab.doc.replaceSelection('');
+    const links = paths.map((p) => {
+      const src = linkTo(dirname(tab.path), p);
+      const alt = basename(p).replace(/\.[^.]*$/, '').replace(/[[\]"<>]/g, '');
+      return tab.kind === 'html' ? `<img src="${src}" alt="${alt}">` : `![${alt}](${src})`;
+    });
+    tab.doc.replaceRange(links.join('\n'), at, at, 'image');
+    // The description is what one would type next.
+    if (links.length === 1 && tab.kind === 'markdown') {
+      const alt = links[0].indexOf(']') - 2;
+      tab.doc.setSelection({ line: at.line, ch: at.ch + 2 }, { line: at.line, ch: at.ch + 2 + alt });
+    }
+    if (state.file === tab && shownPanels().editor) cm.focus();
+    status(paths.length === 1 ? `Added ${relToProject(paths[0])}` : `Added ${paths.length} images`);
+  }
+  const importImage = (source) => (doc) => invoke('import_image', { doc, source });
+
+  cm.on('paste', (_, e) => {
+    const data = e.clipboardData;
+    // Office programs offer a picture of copied text next to the text.
+    if (!takesImages() || !data) return;
+    if (data.getData('text/plain')) return;
+    const files = Array.from(data.items || []).filter((i) => i.kind === 'file' && IMAGE_TYPES[i.type]).map((i) => i.getAsFile()).filter(Boolean);
+    // WebKitGTK reports images as nothing at all, and copied files as a list it doesn't let us read.
+    const hidden = !files.length && (!data.types.length || (data.types.includes('text/uri-list') && !data.getData('text/uri-list')));
+    if (!files.length && !hidden) return;
+    e.preventDefault();
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+    if (hidden) {
+      insertImages([
+        async (doc) => {
+          const { images, text } = await invoke('paste_images', { doc, name: `image-${stamp}.png` });
+          if (text) cm.replaceSelection(text);
+          return images;
+        },
+      ]);
+      return;
+    }
+    insertImages(
+      files.map((file) => async (doc) => {
+        // Files copied in a file manager bring their name; screenshots are all called "image.png".
+        const own = file.name && !/^(image|unknown|blob)\.?\w*$/i.test(file.name) && IMAGE_EXT.test(file.name);
+        const name = own ? file.name : `image-${stamp}.${IMAGE_TYPES[file.type]}`;
+        return invoke('save_image', new Uint8Array(await file.arrayBuffer()), { headers: { doc: encodeURIComponent(doc), name: encodeURIComponent(name) } });
+      })
+    );
+  });
+
+  async function insertImageDialog() {
+    const picked = await invoke('plugin:dialog|open', {
+      options: { multiple: true, directory: false, title: 'Insert image', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'] }] },
+    }).catch(fail);
+    const paths = [].concat(picked || []);
+    if (paths.length && takesImages()) insertImages(paths.map(importImage));
   }
 
   // ---------- encoding, line endings, prettify ----------
@@ -687,6 +986,9 @@
     const tab = state.file;
     $('#status-format').textContent = tab ? tab.fmt.name : '';
     $('#status-prettify').classList.toggle('hidden', !tab || !tab.fmt.prettier);
+    $('#status-markdown').classList.toggle('hidden', !isMarkdownOpen());
+    updateSpellStatus();
+    updateTableStatus();
     const enc = $('#status-encoding');
     enc.classList.toggle('hidden', !tab);
     enc.classList.toggle('error', !!tab && tab.lossy);
@@ -773,6 +1075,15 @@
     updateDirtyMarks();
   }
 
+  /** JSON is laid out by the app's own parser, which keeps numbers exactly; null if it has comments or errors. */
+  function prettyJson(text, { tabs, unit }) {
+    try {
+      return window.MarviteJson.layout(text, tabs ? '\t' : ' '.repeat(unit));
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function prettify() {
     const tab = state.file;
     if (!tab) return;
@@ -783,7 +1094,7 @@
     const text = tab.doc.getValue();
     let out;
     try {
-      out = await F.prettify(tab.fmt, text, tab.indent);
+      out = (tab.kind === 'json' && prettyJson(text, tab.indent)) || (await F.prettify(tab.fmt, text, tab.indent));
     } catch (e) {
       // Prettier appends a code frame after the first line.
       fail(`Can't prettify, the file has a syntax error: ${String((e && e.message) || e).split('\n')[0]}`);
@@ -1028,10 +1339,13 @@
     renderOutlineSoon();
     autosave();
     if (state.file) syncDraftSoon(state.file);
+    // Another tab may be checked with the file being edited.
+    if (state.file && state.file.kind === 'json') schemas.delete(state.file.path);
     if (prefs.sideView === 'search') searchView.refresh();
   });
   cm.on('cursorActivity', () => {
     updateCursor();
+    updateTableStatus();
     highlightOutlineSoon();
   });
   // ---------- preview ----------
@@ -1085,13 +1399,15 @@
     onReveal: revealLine,
     onUndo: () => cm.undo(),
     onRedo: () => cm.redo(),
+    onFormat: () => prettify(),
+    onSchema: (btn) => schemaMenu(btn),
     showMenu: (x, y, items) => showMenu(x, y, items),
     status,
   });
 
   // In a web page a leading slash means the site's root; the project folder is the best guess for it.
   function pageFile(rel) {
-    const path = safeDecode(rel.split(/[?#]/)[0]);
+    const path = localPath(rel);
     const { path: page } = state.file;
     return path.startsWith('/') && inProject(page) ? resolvePath(state.project.path, path.slice(1)) : resolvePath(dirname(page), path);
   }
@@ -1100,6 +1416,97 @@
     read: async (rel) => (await invoke('read_file', { path: pageFile(rel) })).text,
     onLink: (href) => openLink(href, pageFile),
   });
+
+  // ---------- JSON schemas ----------
+  // Schema path → promise of { files, validate }.
+  const schemas = new Map();
+  let schemaSeq = 0;
+  const projectPath = (path) => '/' + relSlashes(path);
+
+  /** The schema of a JSON file: { path, chosen } or { hint } if there is none that can be used. */
+  function schemaOf(tab, value) {
+    const chosen = inProject(tab.path) && state.settings && state.settings.schemas[projectPath(tab.path)];
+    if (chosen) return { path: resolvePath(state.project.path, chosen.slice(1)), chosen: true };
+    const own = value && typeof value === 'object' && !Array.isArray(value) && value.$schema;
+    if (typeof own !== 'string' || !own || window.MarviteSchema.isMeta(own)) return {};
+    if (window.MarviteSchema.isWeb(own)) return { hint: `The schema of this file is on the web (${own}). Marvite doesn’t download it; choose a local copy.` };
+    return { path: resolvePath(dirname(tab.path), safeDecode(own.replace(/^file:\/\//, '').split('#')[0])) };
+  }
+
+  async function readForSchema(path) {
+    const tab = tabFor(path);
+    if (tab) return tab.doc.getValue();
+    return (await invoke('read_file', { path: inProject(path) ? path : await invoke('open_external_file', { path }) })).text;
+  }
+
+  async function checkSchema() {
+    const id = ++schemaSeq;
+    const tab = state.file;
+    let value;
+    try {
+      value = JSON.parse(cm.getValue().replace(/^\ufeff/, ''));
+    } catch (_) {
+      jsonView.showSchema(null);
+      return;
+    }
+    const { path, hint } = schemaOf(tab, value);
+    if (!path) {
+      jsonView.showSchema(null, hint);
+      return;
+    }
+    if (!schemas.has(path)) schemas.set(path, window.MarviteSchema.load(path, { read: readForSchema, resolve: (file, rel) => resolvePath(dirname(file), rel) }));
+    const result = { name: basename(path) };
+    try {
+      result.problems = (await schemas.get(path)).validate(value);
+    } catch (e) {
+      result.error = String((e && e.message) || e);
+    }
+    if (id === schemaSeq && state.file === tab) jsonView.showSchema(result);
+  }
+
+  function forgetSchemas() {
+    schemas.clear();
+    if (state.file && state.file.kind === 'json') checkSchema();
+  }
+
+  async function setSchema(tab, path) {
+    try {
+      const settings = await invoke('get_project_settings');
+      const next = { ...settings.schemas };
+      if (path) next[projectPath(tab.path)] = projectPath(path);
+      else delete next[projectPath(tab.path)];
+      await saveSettings({ ...settings, schemas: next });
+      forgetSchemas();
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  function schemaMenu(btn) {
+    const tab = state.file;
+    let value = null;
+    try {
+      value = JSON.parse(cm.getValue());
+    } catch (_) {}
+    const { path, chosen } = schemaOf(tab, value);
+    const r = btn.getBoundingClientRect();
+    const outside = !inProject(tab.path);
+    showMenu(r.left, r.bottom + 4, [
+      { label: 'Choose schema file…', disabled: outside, hint: outside ? 'project files only' : '', action: () => chooseSchema(tab) },
+      { label: path ? `Open ${basename(path)}` : 'Open schema', disabled: !path, action: () => openAnyFile(path) },
+      { label: 'Stop checking', disabled: !chosen, action: () => setSchema(tab, null) },
+    ]);
+  }
+
+  async function chooseSchema(tab) {
+    const picked = await invoke('plugin:dialog|open', {
+      options: { multiple: false, directory: false, title: 'Choose a JSON schema', defaultPath: dirname(tab.path), filters: [{ name: 'JSON', extensions: ['json'] }] },
+    }).catch(fail);
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    if (!path) return;
+    if (inProject(path)) setSchema(tab, path);
+    else status('Put the schema file inside the project first', true);
+  }
 
   let renderSeq = 0;
   let lineAnchors = [];
@@ -1191,7 +1598,10 @@
     }
     if (state.file.kind !== 'markdown') {
       lineAnchors = [];
-      if (state.file.kind === 'json') jsonView.update(cm.getValue());
+      if (state.file.kind === 'json') {
+        jsonView.update(cm.getValue());
+        checkSchema();
+      }
       if (state.file.kind === 'html') htmlView.update(cm.getValue(), state.file);
       return;
     }
@@ -1225,7 +1635,7 @@
     imgs.forEach((img) => {
       const src = img.getAttribute('src');
       if (/^(https?:|data:|blob:|asset:)/i.test(src)) return;
-      img.src = TAURI.core.convertFileSrc(resolvePath(base, safeDecode(src).split(/[?#]/)[0]));
+      img.src = TAURI.core.convertFileSrc(resolvePath(base, localPath(src)));
     });
   }
 
@@ -1357,17 +1767,19 @@
       const target = previewEl.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`);
       if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else if (state.file) {
-      openLink(href, (rel) => resolvePath(dirname(state.file.path), safeDecode(rel.split('#')[0])));
+      openLink(href, (rel) => resolvePath(dirname(state.file.path), localPath(rel)));
     }
   });
 
   function safeDecode(url) {
     try {
-      return decodeURI(url);
+      return decodeURIComponent(url);
     } catch (_) {
       return url;
     }
   }
+  /** The file a relative link names, without its query and fragment. */
+  const localPath = (link) => safeDecode(link.split(/[?#]/)[0]);
 
   /** Follows a link of the previewed document: web links in the browser, files in a tab, folders in the tree. */
   async function openLink(href, toPath) {
@@ -1663,6 +2075,9 @@
         tab.kind = tab.fmt.preview;
         syncDraft(tab);
       }
+      const [from, to] = [projectPath(path), projectPath(dest)];
+      const moved = Object.entries(state.settings?.schemas || {}).map((pair) => pair.map((x) => remapPath(x, from, to)));
+      if (moved.some(([k, v]) => state.settings.schemas[k] !== v)) await saveSettings({ ...state.settings, schemas: Object.fromEntries(moved) });
       if (state.file && state.file.docFmt !== state.file.fmt) {
         // The new extension means another format.
         applyFormat(state.file);
@@ -2068,6 +2483,13 @@
           help: 'With Automatic, new files get what most files in the project have.',
         },
         {
+          id: 'imageFolder',
+          label: 'Folder for pasted and dropped images',
+          value: current.imageFolder,
+          placeholder: 'images',
+          help: 'Next to the document; start with / for a folder of the project.',
+        },
+        {
           id: 'exclude',
           label: 'Excluded folders (not searched, contents not listed)',
           type: 'list',
@@ -2151,15 +2573,30 @@
 
   // ---------- drag & drop, external changes ----------
   const dropOverlay = $('#drop-overlay');
-  TAURI.webview.getCurrentWebview().onDragDropEvent(async (event) => {
-    const { type, paths } = event.payload;
-    if (type === 'enter') dropOverlay.classList.toggle('hidden', !(paths && paths.length));
+  // Pictures go into the open document; an SVG opens as text if there is none to put it in.
+  const asImages = (paths) => takesImages() && paths.every((p) => IMAGE_EXT.test(p));
+  TAURI.webview.getCurrentWebview().onDragDropEvent((event) => handleDrop(event.payload));
+
+  async function handleDrop({ type, paths, position }) {
+    if (type === 'enter') {
+      const images = !!paths && paths.length > 0 && asImages(paths);
+      $('#drop-title').textContent = images ? 'Drop to insert' : 'Drop to open';
+      $('#drop-text').textContent = images ? `The image goes into ${basename(state.file.path)}` : 'A file opens in the editor · a folder opens as a project';
+      dropOverlay.classList.toggle('hidden', !(paths && paths.length));
+    }
     else if (type === 'leave') dropOverlay.classList.add('hidden');
     else if (type === 'drop') {
       dropOverlay.classList.add('hidden');
-      await openPaths(paths);
+      if (!paths.length || !asImages(paths)) {
+        await openPaths(paths);
+        return;
+      }
+      const spot = { left: position.x / window.devicePixelRatio, top: position.y / window.devicePixelRatio };
+      const box = panelEls.editor.getBoundingClientRect();
+      const inEditor = spot.left >= box.left && spot.left <= box.right && spot.top >= box.top && spot.top <= box.bottom;
+      insertImages(paths.map(importImage), inEditor ? cm.coordsChar(spot, 'window') : cm.getCursor());
     }
-  });
+  }
 
   // Folders open as projects, files as documents (from drag & drop or the command line).
   async function openPaths(paths) {
@@ -2168,7 +2605,11 @@
     // A folder becomes the project first, then every file opens in its own tab.
     const dir = paths.find((_, i) => kinds[i] === 'dir');
     if (dir) await openProject(dir);
-    for (const [i, p] of paths.entries()) if (kinds[i] === 'file') await openAnyFile(p);
+    for (const [i, p] of paths.entries()) {
+      if (kinds[i] !== 'file') continue;
+      if (IMAGE_EXT.test(p) && !/\.svg$/i.test(p)) status('Open a markdown file first, then drop the image into it', true);
+      else await openAnyFile(p);
+    }
   }
 
   TAURI.event.listen('open-paths', (event) => openPaths(event.payload));
@@ -2200,6 +2641,7 @@
 
   TAURI.event.listen('fs-changed', (event) => {
     refreshTreeSoon();
+    if (schemas.size) forgetSchemas();
     if (prefs.sideView === 'search') searchView.refresh();
     for (const tab of state.tabs) if (event.payload.includes(tab.path)) reloadFromDisk(tab);
   });
@@ -2393,7 +2835,19 @@
         prettify();
         return;
       }
+      const heading = /^Digit([0-6])$/.exec(e.code);
+      if (e.ctrlKey && e.altKey && heading && isMarkdownOpen() && cm.hasFocus()) {
+        take();
+        MD.setHeading(cm, +heading[1]);
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const format = !e.shiftKey && isMarkdownOpen() && cm.hasFocus() && FORMATS.find((f) => f.key === e.key.toLowerCase());
+      if (format) {
+        take();
+        format.run();
+        return;
+      }
       const k = e.key.toLowerCase();
       const handlers = {
         s: () => (e.shiftKey ? saveAll() : save()),
@@ -2453,5 +2907,5 @@
     if (!state.project) offerDrafts();
   })();
 
-  window.Marvite = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs, cm };
+  window.Marvite = { state, openProject, openFile, closeTab, togglePanel, setSideView, prefs, cm, handleDrop };
 })();

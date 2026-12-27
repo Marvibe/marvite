@@ -112,8 +112,12 @@
     <span class="spacer"></span>
     <span id="status-msg"></span>
     <label class="autosave" title="Save automatically after you stop typing"><input type="checkbox" id="autosave-toggle" /> Autosave</label>
+    <label class="autosave" title="Show line numbers in the editor. Remembered separately for text and for code."><input type="checkbox" id="line-numbers-toggle" /> Line numbers</label>
+    <button class="status-btn hidden" id="status-table" title="Edit the table the cursor is in">Table</button>
+    <button class="status-btn hidden" id="status-markdown" title="Bold, headings, links, tables and images">Format</button>
     <span id="status-pos"></span>
     <span id="status-words"></span>
+    <button class="status-btn hidden" id="status-spelling" title="Spell check"></button>
     <button class="status-btn hidden" id="status-prettify" title="Tidy up the layout of this file (Alt+Shift+F)">Prettify</button>
     <button class="status-btn hidden" id="status-eol"></button>
     <button class="status-btn hidden" id="status-encoding"></button>
@@ -122,8 +126,8 @@
 
   <div id="drop-overlay" class="drop-overlay hidden">
     <div class="drop-card">
-      <strong>Drop to open</strong>
-      <span>A file opens in the editor · a folder opens as a project</span>
+      <strong id="drop-title">Drop to open</strong>
+      <span id="drop-text">A file opens in the editor · a folder opens as a project</span>
     </div>
   </div>
   <div id="goto-backdrop" class="goto-backdrop hidden"></div>
@@ -166,11 +170,15 @@
   <script src="vendor/hljs/highlight.min.js"></script>
   <script src="vendor/katex/katex.min.js"></script>
   <script src="vendor/mermaid.min.js"></script>
+  <script src="vendor/json-schema/json-schema.js"></script>
   <script src="formats.js"></script>
   <script src="render.js"></script>
   <script src="json-view.js"></script>
   <script src="html-view.js"></script>
   <script src="find.js"></script>
+  <script src="markdown-edit.js"></script>
+  <script src="spell.js"></script>
+  <script src="schema.js"></script>
   <script src="search.js"></script>
   <script src="app.js"></script>
 </body>

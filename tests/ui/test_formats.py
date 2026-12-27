@@ -96,7 +96,7 @@ class Formats(MarviteTest):
             "x.css": "a {\n  color: red;\n}\n",
             "x.yml": "a: 1\n",
             "x.html": "<div><p>a</p></div>\n",
-            "x.json": '{ "a": 1, "n": 12345678901234567890 }\n',
+            "x.json": '{\n  "a": 1,\n  "n": 12345678901234567890\n}\n',
             "app.tsx": "const a = <b>x</b>;\n",
             "data.xml": "<a>\n  <b>1</b>\n  <c />\n</a>\n",
             "ugly.php": "<?php\nfunction hi($a)\n{\n    return $a;\n}\n",

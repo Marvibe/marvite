@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,10 @@ pub struct ProjectSettings {
     /// with a slash is one folder, relative to the project ("/docs", "/src/old").
     pub exclude: Vec<String>,
     pub line_endings: LineEndings,
+    /// Where pasted and dropped images go, relative to the document, or to the project with a leading slash.
+    pub image_folder: String,
+    /// JSON files and the schema each is checked with, both as paths from the project ("/data/a.json").
+    pub schemas: BTreeMap<String, String>,
     /// Zero in files written before `.git` could be searched.
     #[serde(default)]
     pub version: u32,
@@ -145,6 +150,8 @@ impl Default for ProjectSettings {
             markdown_only: false,
             exclude: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             line_endings: LineEndings::Auto,
+            image_folder: "images".into(),
+            schemas: BTreeMap::new(),
             version: SETTINGS_VERSION,
         }
     }

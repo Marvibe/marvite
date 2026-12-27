@@ -280,6 +280,8 @@ body.dark .cm-s-default .cm-atom { color: #c792ea; }
 .cm-s-default .cm-searching { background: color-mix(in srgb, #ffc400 45%, transparent); border-radius: 2px; }
 body.dark .cm-s-default .cm-searching { background: color-mix(in srgb, #ffc400 32%, transparent); }
 
+.cm-s-default .spell-error { text-decoration: underline wavy var(--danger) 1px; text-underline-offset: 3px; }
+
 /* ---------- find ---------- */
 .find-bar { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 7px 10px; background: var(--bg-soft); border-bottom: 1px solid var(--border); }
 .find-row { display: flex; align-items: center; gap: 6px; }
@@ -378,7 +380,8 @@ body:not(.preview-only) #panel-preview { background: var(--bg-soft); }
 .hv-notice { flex: none; padding: 5px 14px; font-size: 12px; background: #ffe58a; color: #4d3b00; border-bottom: 1px solid #e6c65c; user-select: none; }
 .status-btn { background: transparent; border: 0; border-radius: 4px; padding: 1px 6px; margin: 0 -6px; font-size: 12px; }
 .status-btn.error { color: var(--danger); }
-#statusbar > span { white-space: nowrap; }
+#statusbar > *, .autosave { white-space: nowrap; }
+@media (max-width: 1100px) { #status-words, #status-pos { display: none; } }
 #status-msg { overflow: hidden; text-overflow: ellipsis; }
 #status-msg.error { color: var(--danger); }
 .autosave { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
@@ -398,6 +401,7 @@ body:not(.preview-only) #panel-preview { background: var(--bg-soft); }
 .menu-item.danger { color: var(--danger); }
 .menu-item.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
 .menu-hint { color: var(--text-faint); font-size: 12px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-item.checked::after { content: '✓'; margin-left: -12px; }
 .menu-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 
 .modal-backdrop {
@@ -464,7 +468,15 @@ body:not(.preview-only) .jv-bar { background: var(--bg-soft); }
 .jv-modes .jv-mode svg { width: 16px; height: 16px; }
 .jv-modes .jv-mode.active { background: var(--bg); color: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 .jv-spacer { flex: 1; }
-.jv-tool { padding: 3px 10px; font-size: 12px; }
+.jv-tool { padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+.jv-bar .jv-tool { padding: 3px 7px; }
+.jv-schema.ok { color: var(--jv-string); }
+.jv-schema.bad { color: var(--danger); }
+.jv-problems { margin: 10px 14px 0; max-height: 180px; overflow: auto; border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); border-radius: 6px; font: 12px/1.5 var(--ui-font); }
+.jv-problem { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; padding: 4px 10px; }
+.jv-problem-line { flex: none; min-width: 24px; text-align: right; color: var(--text-faint); }
+.jv-problem-path { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--jv-key); font-family: var(--mono); }
+.jv-problem-note { padding: 6px 10px; color: var(--danger); }
 .jv-crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .jv-crumb { border: 0; background: transparent; padding: 2px 6px; color: var(--accent); font: 12px var(--mono); max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .jv-crumb.current { color: var(--text); cursor: default; }

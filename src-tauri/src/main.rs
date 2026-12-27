@@ -2,8 +2,10 @@
 
 mod drafts;
 mod fsops;
+mod images;
 mod migrate;
 mod search;
+mod spell;
 mod text;
 
 use fsops::{ProjectInfo, ProjectSettings, TreeListing};
@@ -28,6 +30,7 @@ struct AppState {
     launch: Mutex<Vec<String>>,
     /// The newest project search; older ones stop when it changes.
     search: AtomicU64,
+    speller: spell::Speller,
 }
 
 impl AppState {
@@ -283,6 +286,156 @@ fn cancel_search(state: State<AppState>) {
     state.search.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Runs Cut, Copy or Paste as the web view's own menu would; page scripts aren't allowed to use the clipboard.
+#[tauri::command]
+fn edit_command(window: tauri::WebviewWindow, name: String) -> CmdResult<()> {
+    if !["Cut", "Copy", "Paste"].contains(&name.as_str()) {
+        return Err(format!("Unknown command: {name}"));
+    }
+    #[cfg(target_os = "linux")]
+    return window
+        .with_webview(move |view| webkit2gtk::WebViewExt::execute_editing_command(&view.inner(), &name))
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        Err("Use the keyboard shortcut".into())
+    }
+}
+
+/// Where a document's images go: its folder, its project if it is in one, and the image folder setting.
+fn image_place(state: &AppState, doc: &str) -> CmdResult<(PathBuf, Option<PathBuf>, String)> {
+    let parent = |p: &Path| p.parent().map(Path::to_path_buf).ok_or_else(|| "Invalid path".to_string());
+    if let Some(p) = state.external_file(doc) {
+        return Ok((parent(&p)?, None, ProjectSettings::default().image_folder));
+    }
+    let root = state.root()?;
+    let doc = fsops::checked_existing(&root, doc, false)?;
+    let folder = fsops::load_settings(&root).image_folder;
+    Ok((parent(&doc)?, Some(root), folder))
+}
+
+/// Lets the preview load a stored image, and returns its path.
+fn show_image(app: &AppHandle, image: PathBuf) -> String {
+    let _ = app.asset_protocol_scope().allow_file(&image);
+    image.to_string_lossy().into_owned()
+}
+
+/// Stores a pasted image, sent as the raw request body. The `doc` and `name` headers are URI-encoded.
+#[tauri::command]
+fn save_image(app: AppHandle, state: State<AppState>, request: tauri::ipc::Request) -> CmdResult<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected image data".into());
+    };
+    let header = |name: &str| {
+        let value = request.headers().get(name).and_then(|v| v.to_str().ok()).ok_or(format!("Missing {name}"))?;
+        let decoded = percent_encoding::percent_decode_str(value).decode_utf8().map_err(|e| e.to_string())?;
+        Ok::<_, String>(decoded.into_owned())
+    };
+    let (dir, root, folder) = image_place(&state, &header("doc")?)?;
+    images::save(&dir, root.as_deref(), &folder, &header("name")?, bytes).map(|p| show_image(&app, p))
+}
+
+/// What a paste brought that WebKitGTK doesn't show to the page.
+#[derive(serde::Serialize, Default)]
+struct Pasted {
+    /// Paths of the stored images.
+    images: Vec<String>,
+    /// Paths of copied files that aren't all images, to paste as text.
+    text: String,
+}
+
+/// The clipboard's image as PNG data, and the files copied in a file manager.
+#[cfg(target_os = "linux")]
+fn read_clipboard(app: &AppHandle) -> CmdResult<(Option<Vec<u8>>, Vec<PathBuf>)> {
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_uris(move |clipboard, uris| {
+            let files: Vec<PathBuf> =
+                uris.iter().filter_map(|u| gtk::glib::filename_from_uri(u).ok()).map(|(path, _)| path).collect();
+            if !files.is_empty() {
+                let _ = tx.send(Ok((None, files)));
+                return;
+            }
+            clipboard.request_image(move |_, image| {
+                let png = image.map(|i| i.save_to_bufferv("png", &[]).map_err(|e| e.to_string()));
+                let _ = tx.send(png.transpose().map(|png| (png, Vec::new())));
+            });
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(20)).map_err(|_| "The clipboard did not answer".to_string())?
+}
+
+/// Stores the images on the clipboard for a document. `name` is for one that isn't a file.
+/// Only needed on Linux; elsewhere the page gets the images itself.
+#[tauri::command]
+async fn paste_images(app: AppHandle, doc: String, name: String) -> CmdResult<Pasted> {
+    #[cfg(target_os = "linux")]
+    return tauri::async_runtime::spawn_blocking(move || {
+        let (image, files) = read_clipboard(&app)?;
+        let (dir, root, folder) = image_place(&app.state::<AppState>(), &doc)?;
+        let mut pasted = Pasted::default();
+        if !files.iter().all(|f| images::is_image(f)) {
+            let paths: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
+            pasted.text = paths.join("\n");
+            return Ok(pasted);
+        }
+        for file in files {
+            let path = images::import(&dir, root.as_deref(), &folder, &file.to_string_lossy())?;
+            pasted.images.push(show_image(&app, path));
+        }
+        if let Some(bytes) = image {
+            let path = images::save(&dir, root.as_deref(), &folder, &name, &bytes)?;
+            pasted.images.push(show_image(&app, path));
+        }
+        Ok(pasted)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, doc, name);
+        Ok(Pasted::default())
+    }
+}
+
+/// Copies a dropped image next to the document, unless it is in the project already.
+#[tauri::command]
+fn import_image(app: AppHandle, state: State<AppState>, doc: String, source: String) -> CmdResult<String> {
+    let (dir, root, folder) = image_place(&state, &doc)?;
+    images::import(&dir, root.as_deref(), &folder, &source).map(|p| show_image(&app, p))
+}
+
+#[tauri::command]
+async fn spell_languages() -> spell::Languages {
+    spell::languages()
+}
+
+fn personal_words(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("dictionary.txt"))
+}
+
+#[tauri::command]
+async fn spell_check(app: AppHandle, languages: Vec<String>, words: Vec<String>) -> CmdResult<Vec<String>> {
+    let personal = personal_words(&app)?;
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().speller.misspelled(&languages, words, &personal))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn spell_suggest(app: AppHandle, languages: Vec<String>, word: String) -> CmdResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().speller.suggest(&languages, &word))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn spell_add(app: AppHandle, state: State<AppState>, word: String) -> CmdResult<()> {
+    state.speller.add(&word, &personal_words(&app)?)
+}
+
 fn drafts_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("drafts"))
 }
@@ -386,6 +539,14 @@ fn main() {
             save_draft,
             delete_draft,
             list_drafts,
+            edit_command,
+            save_image,
+            paste_images,
+            import_image,
+            spell_languages,
+            spell_check,
+            spell_suggest,
+            spell_add,
             create_file,
             create_dir,
             rename_path,

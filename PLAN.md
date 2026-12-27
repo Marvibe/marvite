@@ -37,7 +37,8 @@
 1. File formats beyond markdown and JSON, encodings, line endings, Prettify, HTML preview without scripts.
 2. Find and replace, search in all files, Go to file, excluded folders.
 3. Crash recovery and UI tests in a real window.
+4. Pasted and dropped images, formatting shortcuts, table editor, spell check, JSON format, minify and schemas, line numbers.
 
 ## Later
 
-Export to HTML/PDF, PlantUML (needs server or Java), image paste.
+Export to HTML/PDF, PlantUML (needs server or Java).

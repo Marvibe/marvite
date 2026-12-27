@@ -104,7 +104,11 @@ class App:
                 actions += [{"type": "keyUp", "value": c} for c in reversed(chord)]
             else:
                 for c in chord:
-                    actions += [{"type": "keyDown", "value": c}, {"type": "keyUp", "value": c}]
+                    press = [{"type": "keyDown", "value": c}, {"type": "keyUp", "value": c}]
+                    # The driver sends the key a character is on, so "|" needs Shift as on a real keyboard.
+                    if c == "|":
+                        press = [{"type": "keyDown", "value": KEYS["Shift"]}, *press, {"type": "keyUp", "value": KEYS["Shift"]}]
+                    actions += press
         self._do("POST", "/actions", {"actions": [{"type": "key", "id": "kb", "actions": actions}]})
 
     def click(self, selector, button=0):

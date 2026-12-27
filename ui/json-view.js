@@ -213,6 +213,14 @@
     return format.crlf ? text.replace(/\n/g, '\r\n') : text;
   }
 
+  /**
+   * The whole text laid out again, one item per line, or on a single line if `indent` is empty.
+   * Order, duplicate keys and the spelling of numbers stay as they are.
+   */
+  function layout(source, indent) {
+    return serialize(parse(source), { indent, crlf: false, trailingNewline: /\n$/.test(source) || !!indent });
+  }
+
   const isContainer = (node) => node.t === 'object' || node.t === 'array';
   const childList = (node) => (node.t === 'object' ? node.entries : node.items);
   const childNode = (node, i) => (node.t === 'object' ? node.entries[i].v : node.items[i]);
@@ -351,12 +359,19 @@
     const spacer = el('span', 'jv-spacer');
     const expandBtn = text('button', 'jv-tool', 'Expand all');
     const collapseBtn = text('button', 'jv-tool', 'Collapse all');
-    bar.append(modes, crumbs, spacer, expandBtn, collapseBtn);
+    const formatBtn = text('button', 'jv-tool', 'Format');
+    formatBtn.title = 'Put every item on its own line';
+    const minifyBtn = text('button', 'jv-tool', 'Minify');
+    minifyBtn.title = 'Remove all spaces and line breaks';
+    const schemaBtn = text('button', 'jv-tool jv-schema', 'Schema');
+    schemaBtn.addEventListener('click', () => opts.onSchema(schemaBtn));
+    bar.append(modes, crumbs, spacer, expandBtn, collapseBtn, formatBtn, minifyBtn, schemaBtn);
     const errorEl = el('div', 'jv-error hidden');
+    const problemsEl = el('div', 'jv-problems hidden');
     const body = el('div', 'jv-body');
     const indicator = el('div', 'jv-drop hidden');
     body.appendChild(indicator);
-    host.append(bar, errorEl, body);
+    host.append(bar, errorEl, problemsEl, body);
 
     let model = null;
     let format = { indent: '  ', crlf: false, trailingNewline: true };
@@ -372,6 +387,56 @@
 
     // Expansion ids use keys for object members and positions for array items.
     const childId = (parentId, node, i) => parentId + (node.t === 'object' ? '.' + JSON.stringify(node.entries[i].k) : `[${i}]`);
+
+    formatBtn.addEventListener('click', opts.onFormat);
+    minifyBtn.addEventListener('click', minify);
+
+    function minify() {
+      if (!model || body.classList.contains('stale')) {
+        opts.status('Fix the JSON first', true);
+        return;
+      }
+      opts.onEdit(layout(source, ''));
+    }
+
+    /**
+     * Shows the result of a schema check: null for no schema, or { name, problems: [{path, message}] },
+     * or { name, error }. `hint` is the button's tooltip without a schema.
+     */
+    function showSchema(result, hint = 'Check this file against a JSON schema') {
+      const problems = (result && result.problems) || [];
+      schemaBtn.classList.toggle('ok', !!result && !result.error && !problems.length);
+      schemaBtn.classList.toggle('bad', !!result && (!!result.error || problems.length > 0));
+      schemaBtn.textContent = !result ? 'Schema' : result.error ? 'Schema !' : problems.length ? `Schema: ${problems.length}` : 'Schema ✓';
+      schemaBtn.title = !result ? hint : `${result.name}: ${result.error || (problems.length ? `${problems.length} problem${problems.length === 1 ? '' : 's'}` : 'no problems')}`;
+      problemsEl.replaceChildren();
+      problemsEl.classList.toggle('hidden', !result || (!result.error && !problems.length));
+      if (result && result.error) problemsEl.append(text('div', 'jv-problem-note', `${result.name}: ${result.error}`));
+      for (const p of problems.slice(0, 100)) {
+        const line = lineOf(p.path);
+        const row = el('button', 'jv-problem');
+        row.append(text('span', 'jv-problem-line', `${line + 1}`), text('span', 'jv-problem-path', p.path.join(' › ') || '(whole file)'), text('span', '', p.message));
+        row.title = p.message;
+        row.addEventListener('click', () => opts.onReveal(line, 0));
+        problemsEl.append(row);
+      }
+      if (problems.length > 100) problemsEl.append(text('div', 'jv-problem-note', `${problems.length - 100} more problems are not listed.`));
+    }
+
+    /** The line of the value that a list of keys and indexes leads to, or of its closest parent. */
+    function lineOf(keys) {
+      let node = model;
+      let line = node ? node.line : 0;
+      for (const key of keys) {
+        if (!node || !isContainer(node)) break;
+        // Of duplicate keys the last one counts.
+        const entry = node.t === 'object' ? node.entries.findLast((e) => e.k === key) : node.items[+key];
+        if (!entry) break;
+        line = entry.line;
+        node = node.t === 'object' ? entry.v : entry;
+      }
+      return line;
+    }
 
     /** Marks the containers along `path` (root first) as changed, so they are rewritten. */
     function touch(path) {
@@ -1162,8 +1227,8 @@
       if (e.key === 'Escape' && dragState) endDrag(false);
     });
 
-    return { load, update, setMode };
+    return { load, update, setMode, showSchema };
   }
 
-  window.MarviteJson = { create, parse, serialize, detectFormat };
+  window.MarviteJson = { create, parse, serialize, detectFormat, layout };
 })();
