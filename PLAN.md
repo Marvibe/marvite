@@ -42,4 +42,4 @@
 
 ## Later
 
-Public release under GPL-3.0-or-later, PlantUML (needs server or Java).
+First public release (see Making a release in `CONTRIBUTING.md`), PlantUML (needs server or Java).

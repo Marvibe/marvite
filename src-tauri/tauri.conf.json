@@ -73,6 +73,7 @@
       },
       "deb": {
         "section": "editors",
+        "depends": ["libc6 (>= 2.39)"],
         "desktopTemplate": "marvite.desktop",
         "files": {
           "/usr/share/doc/marvite/copyright": "../COPYRIGHT",
