@@ -42,4 +42,4 @@
 
 ## Later
 
-Public release under MIT, PlantUML (needs server or Java).
+Public release under GPL-3.0-or-later, PlantUML (needs server or Java).

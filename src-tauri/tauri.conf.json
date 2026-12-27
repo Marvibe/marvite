@@ -29,6 +29,7 @@
     "active": true,
     "targets": "all",
     "category": "Productivity",
+    "license": "GPL-3.0-or-later",
     "shortDescription": "Markdown and code editor with live preview",
     "longDescription": "Writes markdown with a live preview, diagrams and math, views and edits JSON, and opens code and text files with syntax colors. Searches whole projects and exports to HTML and PDF.",
     "fileAssociations": [
@@ -64,6 +65,9 @@
     "linux": {
       "appimage": {
         "files": {
+          "/usr/share/doc/marvite/copyright": "../COPYRIGHT",
+          "/usr/share/doc/marvite/LICENSE": "../LICENSE",
+          "/usr/share/doc/marvite/notices.txt": "../ui/notices.txt",
           "/usr/share/icons/hicolor/scalable/apps/marvite.svg": "icons/icon.svg"
         }
       },
@@ -71,6 +75,9 @@
         "section": "editors",
         "desktopTemplate": "marvite.desktop",
         "files": {
+          "/usr/share/doc/marvite/copyright": "../COPYRIGHT",
+          "/usr/share/doc/marvite/LICENSE": "../LICENSE",
+          "/usr/share/doc/marvite/notices.txt": "../ui/notices.txt",
           "/usr/share/icons/hicolor/scalable/apps/marvite.svg": "icons/icon.svg"
         }
       }

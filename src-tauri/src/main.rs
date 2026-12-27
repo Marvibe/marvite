@@ -522,6 +522,22 @@ fn apply_webkit_workarounds() {
     }
 }
 
+#[derive(serde::Serialize)]
+struct About {
+    version: String,
+    copyright: &'static str,
+    license: &'static str,
+}
+
+#[tauri::command]
+fn about(app: AppHandle) -> About {
+    About {
+        version: app.package_info().version.to_string(),
+        copyright: include_str!("../../COPYRIGHT").lines().nth(1).unwrap_or_default(),
+        license: include_str!("../../LICENSE"),
+    }
+}
+
 #[tauri::command]
 fn take_launch_paths(state: State<AppState>) -> Vec<String> {
     std::mem::take(&mut *state.launch.lock().unwrap())
@@ -554,6 +570,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
+            about,
             take_launch_paths,
             open_project,
             init_project,

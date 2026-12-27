@@ -2615,6 +2615,8 @@
     }
   }
 
+  const about = window.MarviteAbout.create($('#about'), { load: () => invoke('about') });
+
   async function projectMenu() {
     const recent = await invoke('recent_projects').catch(() => []);
     const r = $('#project-btn').getBoundingClientRect();
@@ -2627,6 +2629,8 @@
       ...(state.project
         ? ['-', { label: 'Project settings…', action: projectSettingsDialog }, { label: 'Close project', action: closeProject }]
         : []),
+      '-',
+      { label: 'About Marvite', action: () => about.open().catch(fail) },
     ]);
   }
 
@@ -2879,6 +2883,7 @@
         e.stopPropagation();
       };
       if (e.key === 'Escape') hideMenu();
+      if ($('#about').open) return;
       if (modalResolve) {
         if (e.key === 'Escape') modalResolve(null);
         return;

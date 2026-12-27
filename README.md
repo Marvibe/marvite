@@ -193,12 +193,23 @@ ui/                 frontend, served as-is (no Node/npm build step)
   schema.js         JSON Schema checks
   render.js         markdown-it + KaTeX + Mermaid + highlight.js rendering
   export.js         a markdown document as one HTML file
+  about.js          About window
+  notices.txt       licenses of all included software, written by scripts/update-notices.py
   json-view.js      JSON parser/serializer that preserves formatting, and the Tree/Grid editor
   vendor/           pinned third-party libraries
 examples/showcase/  sample project
 tests/ui/           UI tests (Python standard library + WebKitWebDriver)
 ```
 
-Vendored libraries: CodeMirror 5.65, markdown-it 15, markdown-it-task-lists 2, DOMPurify 3,
+Vendored libraries (details in [ui/vendor/README.md](ui/vendor/README.md)): CodeMirror 5.65, markdown-it 15, markdown-it-task-lists 2, DOMPurify 3,
 highlight.js 11, KaTeX 0.19, Mermaid 11.17, Prettier 3.10 with its PHP 0.26 and XML 3.4 plugins (licenses in
 `ui/vendor/prettier/`), @cfworker/json-schema 4.2.
+
+## License
+
+Marvite is free software under the GNU General Public License, version 3 or (at your option) any later version. See
+[COPYRIGHT](COPYRIGHT) and [LICENSE](LICENSE).
+
+It includes software by others under licenses that are compatible with it, listed with their full texts in
+[ui/notices.txt](ui/notices.txt) and in the app under About Marvite. After changing a dependency, run
+`scripts/update-notices.py`; it stops if a Rust package has a license that hasn't been checked.

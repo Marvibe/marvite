@@ -79,12 +79,26 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 # linuxdeploy's bundled strip can't read the .relr.dyn sections of newer distro libraries.
 export NO_STRIP=1
 
+# Rust puts the paths of source files into the program; keep this computer's folders and user name out of it.
+CARGO_ENCODED_RUSTFLAGS="$(printf '%s\x1f' "--remap-path-prefix=$HOME=/build" "--remap-path-prefix=$ROOT=/build/marvite")"
+export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS%$'\x1f'}"
+
 BUNDLE_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/release/bundle"
 # A leftover AppDir from an interrupted run makes linuxdeploy's GTK plugin fail.
 rm -rf "$BUNDLE_DIR"/appimage/*.AppDir
 
 log "Building release binary and packages: $BUNDLES"
-cargo tauri build --bundles "$BUNDLES" "${VERBOSE[@]}"
+# linuxdeploy adds the licenses of most libraries it bundles, but not of these.
+DOCS=""
+for pkg in libcairo2 libxslt1.1 librsvg2-common glib-networking gsettings-desktop-schemas dconf-gsettings-backend; do
+  doc="$(readlink -f "/usr/share/doc/$pkg/copyright" || true)"
+  [ -f "$doc" ] && DOCS="$DOCS${DOCS:+,}\"/usr/share/doc/$pkg/copyright\":\"$doc\""
+done
+cargo tauri build --bundles "$BUNDLES" --config "{\"bundle\":{\"linux\":{\"appimage\":{\"files\":{$DOCS}}}}}" "${VERBOSE[@]}"
+
+if grep -qaF "$HOME/" "$BUNDLE_DIR/../marvite"; then
+  die "the built program contains paths from $HOME; don't publish these packages"
+fi
 
 if [[ $BUNDLES == *deb* ]]; then
   DEB="$(ls -t "$BUNDLE_DIR"/deb/*.deb 2>/dev/null | head -1 || true)"

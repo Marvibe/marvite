@@ -3,6 +3,7 @@ name = "marvite"
 version = "0.1.0"
 description = "A clean desktop markdown editor with live preview"
 edition = "2021"
+license = "GPL-3.0-or-later"
 default-run = "marvite"
 
 [build-dependencies]
