@@ -68,6 +68,30 @@ class Export(MarviteTest):
         self.export("docs/trip.md", "html")
         self.assertEqual(self.app.js("return $('#preview .mermaid-block').innerHTML"), before)
 
+    def test_front_matter_is_not_shown(self):
+        meta = "---\n# set by hand\ntitle: Secret plan\ntags:\n  - a\n---\n"
+        body = "# Visible\n\n- [ ] todo\n"
+        shown = "return MarviteRender.toHtml(args[0]).html"
+        html = self.app.js(shown, meta + body)
+        self.assertNotIn("Secret", html)
+        self.assertNotIn("<hr", html)
+        self.assertIn(">Visible</h1>", html)
+        # Lines still count from the top of the file, for scrolling and for ticking tasks.
+        self.assertIn('data-task-line="8"', html)
+        for text in ["---\n\nWords between rules\n\n---\n", "---\nWords\n---\n", "---\ntitle: never closed\n", "Intro\n\n---\na: b\n---\n"]:
+            with self.subTest(text):
+                self.assertRegex(self.app.js(shown, text), "Words|never closed|a: b")
+
+        (self.dir / "post.md").write_text(meta + body)
+        html = self.export("post.md", "html").decode()
+        self.assertIn("<title>Visible</title>", html)
+        self.assertNotIn("Secret", html)
+        self.assertNotIn("Secret", self.app.js("return $('#preview').textContent"))
+        self.assertIn("Secret plan", self.app.js("return M.cm.getValue()"))
+        self.app.js("M.setSideView('outline')")
+        self.assertEqual(self.app.wait("return $$('.outline-row').map((r) => r.textContent.trim())"), ["H1Visible"])
+        self.app.js("M.setSideView('files')")
+
     def test_pdf_from_markdown_and_html(self):
         for file in ["docs/trip.md", "page.html"]:
             with self.subTest(file):

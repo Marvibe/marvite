@@ -2188,17 +2188,8 @@
     let math = false;
     let prevPara = false;
     const n = doc.lineCount();
-    for (let i = 0; i < n; i++) {
+    for (let i = R.frontMatterEnd((l) => doc.getLine(l), n) + 1; i < n; i++) {
       const line = doc.getLine(i);
-      if (i === 0 && /^---\s*$/.test(line)) {
-        // YAML front matter: skip to its closing line.
-        let j = 1;
-        while (j < n && !/^(---|\.\.\.)\s*$/.test(doc.getLine(j))) j++;
-        if (j < n) {
-          i = j;
-          continue;
-        }
-      }
       const f = line.match(/^ {0,3}(`{3,}|~{3,})/);
       if (fence) {
         if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !line.slice(f[0].length).trim()) fence = null;

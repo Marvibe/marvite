@@ -88,6 +88,35 @@
       .replace(/[^\p{L}\p{N}\s_-]/gu, '')
       .replace(/\s+/g, '-');
 
+  /**
+   * The line that closes the YAML front matter of a document, or -1 if it has none. The first line inside has to be
+   * a `key:`, so text between two horizontal rules isn't taken for front matter.
+   */
+  function frontMatterEnd(getLine, lineCount) {
+    if (lineCount < 2 || !/^\ufeff?---\s*$/.test(getLine(0))) return -1;
+    let first = true;
+    for (let i = 1; i < lineCount; i++) {
+      const line = getLine(i);
+      if (/^(---|\.\.\.)\s*$/.test(line)) return i;
+      if (first && !line.startsWith('#')) {
+        if (!/^[^\s:][^:]*:(\s|$)/.test(line)) return -1;
+        first = false;
+      }
+    }
+    return -1;
+  }
+
+  // Front matter is settings for other tools, not text: it stays out of the preview and of exports.
+  function frontMatterPlugin(md) {
+    md.block.ruler.before('table', 'front_matter', (state, startLine, endLine, silent) => {
+      if (startLine !== 0 || state.level || silent) return false;
+      const end = frontMatterEnd((i) => state.getLines(i, i + 1, 0, false), endLine);
+      if (end < 0) return false;
+      state.line = end + 1;
+      return true;
+    });
+  }
+
   // Stamp blocks (nested ones too, for finer scroll sync) with their source line,
   // list items with theirs so task checkboxes can be toggled, and headings with anchor ids.
   function sourceLinePlugin(md) {
@@ -134,6 +163,7 @@
   })
     .use(window.markdownitTaskLists, { enabled: true, label: true })
     .use(mathPlugin)
+    .use(frontMatterPlugin)
     .use(sourceLinePlugin);
 
   const defaultFence = md.renderer.rules.fence;
@@ -275,5 +305,5 @@
     return { html, mermaid: env.mermaid };
   }
 
-  window.MarviteRender = { toHtml, renderMermaid, drawMermaid, showStaleMermaid, setTheme, escapeHtml };
+  window.MarviteRender = { toHtml, frontMatterEnd, renderMermaid, drawMermaid, showStaleMermaid, setTheme, escapeHtml };
 })();

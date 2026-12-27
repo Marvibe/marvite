@@ -7,7 +7,8 @@ The first public release of Marvite, a desktop editor for markdown, JSON and cod
 ### What's in it
 
 - Files, editor and live preview side by side, with tabs, an outline, and light and dark themes
-- Markdown with tables, task lists, Mermaid diagrams, KaTeX math, a table editor, pasted images and spell check
+- Markdown with tables, task lists, Mermaid diagrams, KaTeX math, a table editor, pasted images and spell check. YAML front
+  matter stays in the file but out of the preview and exports
 - JSON as a tree or a grid, with formatting, minifying and JSON Schema checks
 - Highlighting for common code and text files, and Prettify for JSON, XML, HTML, PHP, JavaScript, TypeScript, CSS and YAML
 - Search in the open file and across the project, and Go to file
